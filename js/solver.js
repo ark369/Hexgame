@@ -1,0 +1,985 @@
+/**
+ * 3-Tier Pure-Logic Hexcells Infinite Solver & Hint Engine.
+ *
+ * Guarantees zero-guessing solvability using strictly visible clues:
+ * - Tier 1: Single-constraint exact deductions (plain counts, 6-ring {n}/-n-, gap-ignored line {n}/-n-, global remaining)
+ * - Tier 2: Pairwise overlap / subset deductions & {n}/-n- coupled pair filtering
+ * - Tier 3: Connected-component exact constraint search & 1-step refutation / bifurcation consensus
+ *
+ * Never peeks at hidden cells' clues until they have been logically deduced and revealed.
+ */
+
+import {
+  CELL_UNKNOWN,
+  CELL_BLACK,
+  CELL_BLUE,
+  CLUE_PLAIN,
+  CLUE_CONSECUTIVE,
+  CLUE_NONCONSECUTIVE,
+  isRingMaskContiguous,
+  popcount6,
+  nCr,
+  formatClue,
+} from './rules.js';
+
+/**
+ * Builds the list of currently active (visible) constraints from `puzzle` and `state`.
+ * Note: Only revealed black cells (with clues) and revealed blue flowers are included,
+ * plus all line headers and the global REMAINING counter.
+ */
+export function buildActiveConstraints(puzzle, state) {
+  const constraints = [];
+  const { cells, lines, totalBlue } = puzzle;
+
+  // 1. Revealed black cell adjacency clues
+  for (let i = 0; i < cells.length; i++) {
+    const cell = cells[i];
+    if (state[i] === CELL_BLACK && cell.clue) {
+      const unk = [];
+      let knownBlue = 0;
+      for (let s = 0; s < 6; s++) {
+        const nb = cell.ringSlots[s];
+        if (nb >= 0) {
+          if (state[nb] === CELL_BLUE) knownBlue++;
+          else if (state[nb] === CELL_UNKNOWN) unk.push(nb);
+        }
+      }
+      if (unk.length > 0 || knownBlue !== cell.clue.count) {
+        constraints.push({
+          id: `black:${i}`,
+          kind: 'ring',
+          sourceIndex: i,
+          cells: cell.neighbors,
+          ringSlots: cell.ringSlots,
+          count: cell.clue.count,
+          mode: cell.clue.mode,
+          label: `Black ${formatClue(cell.clue.count, cell.clue.mode)}`,
+        });
+      }
+    } else if (state[i] === CELL_BLUE && cell.flowerClue !== null && cell.flowerClue !== undefined) {
+      // 2. Revealed blue flower clues (radius-2)
+      let hasUnk = false;
+      let knownBlue = 0;
+      for (let k = 0; k < cell.flowerCells.length; k++) {
+        const st = state[cell.flowerCells[k]];
+        if (st === CELL_BLUE) knownBlue++;
+        else if (st === CELL_UNKNOWN) hasUnk = true;
+      }
+      if (hasUnk || knownBlue !== cell.flowerClue) {
+        constraints.push({
+          id: `flower:${i}`,
+          kind: 'flower',
+          sourceIndex: i,
+          cells: cell.flowerCells,
+          count: cell.flowerClue,
+          mode: CLUE_PLAIN,
+          label: `Blue Flower ${cell.flowerClue}`,
+        });
+      }
+    }
+  }
+
+  // 3. Column & diagonal line clues (always visible)
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    let hasUnk = false;
+    let knownBlue = 0;
+    for (let k = 0; k < line.cells.length; k++) {
+      const st = state[line.cells[k]];
+      if (st === CELL_BLUE) knownBlue++;
+      else if (st === CELL_UNKNOWN) hasUnk = true;
+    }
+    if (hasUnk || knownBlue !== line.count) {
+      constraints.push({
+        id: `line:${li}`,
+        kind: 'line',
+        sourceIndex: li,
+        cells: line.cells,
+        count: line.count,
+        mode: line.mode,
+        label: `${line.dirLabel} ${formatClue(line.count, line.mode)}`,
+      });
+    }
+  }
+
+  // 4. Global REMAINING blue cell counter
+  const allIndices = [];
+  for (let i = 0; i < cells.length; i++) allIndices.push(i);
+  constraints.push({
+    id: 'global',
+    kind: 'global',
+    sourceIndex: -1,
+    cells: allIndices,
+    count: totalBlue,
+    mode: CLUE_PLAIN,
+    label: 'Remaining Counter',
+  });
+
+  return constraints;
+}
+
+/**
+ * Enumerates valid 6-bit blue masks for a ring constraint consistent with `state`.
+ */
+function getValidRingMasks(constraint, state) {
+  const { ringSlots, count, mode } = constraint;
+  let existMask = 0;
+  let fixedBlue = 0;
+  let fixedBlack = 0;
+
+  for (let s = 0; s < 6; s++) {
+    const idx = ringSlots[s];
+    if (idx >= 0) {
+      existMask |= 1 << s;
+      const st = state[idx];
+      if (st === CELL_BLUE) fixedBlue |= 1 << s;
+      else if (st === CELL_BLACK) fixedBlack |= 1 << s;
+    }
+  }
+
+  const masks = [];
+  for (let m = 0; m < 64; m++) {
+    if ((m & ~existMask) !== 0) continue;
+    if ((m & fixedBlue) !== fixedBlue) continue;
+    if ((m & fixedBlack) !== 0) continue;
+    if (popcount6(m) !== count) continue;
+    if (mode === CLUE_CONSECUTIVE && !isRingMaskContiguous(m)) continue;
+    if (mode === CLUE_NONCONSECUTIVE && isRingMaskContiguous(m)) continue;
+    masks.push(m);
+  }
+  return masks;
+}
+
+/**
+ * Returns all valid start indices `s` for a contiguous `{n}` line constraint.
+ */
+function getValidLineContigStarts(lineCells, count, state) {
+  const L = lineCells.length;
+  const starts = [];
+  if (count === 0) {
+    for (let i = 0; i < L; i++) {
+      if (state[lineCells[i]] === CELL_BLUE) return starts;
+    }
+    starts.push(-1);
+    return starts;
+  }
+  if (count > L) return starts;
+
+  for (let s = 0; s <= L - count; s++) {
+    let ok = true;
+    for (let i = 0; i < L; i++) {
+      const st = state[lineCells[i]];
+      const inside = i >= s && i < s + count;
+      if (inside && st === CELL_BLACK) {
+        ok = false;
+        break;
+      }
+      if (!inside && st === CELL_BLUE) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) starts.push(s);
+  }
+  return starts;
+}
+
+/**
+ * Checks whether a single constraint is still satisfiable under `state`.
+ */
+export function isConstraintSatisfiable(constraint, state) {
+  const { cells, count, mode, kind } = constraint;
+
+  if (mode === CLUE_PLAIN) {
+    let knownBlue = 0;
+    let unk = 0;
+    for (let i = 0; i < cells.length; i++) {
+      const st = state[cells[i]];
+      if (st === CELL_BLUE) knownBlue++;
+      else if (st === CELL_UNKNOWN) unk++;
+    }
+    return knownBlue <= count && knownBlue + unk >= count;
+  }
+
+  if (kind === 'ring') {
+    return getValidRingMasks(constraint, state).length > 0;
+  }
+
+  // Line {n} or -n-
+  if (mode === CLUE_CONSECUTIVE) {
+    return getValidLineContigStarts(cells, count, state).length > 0;
+  }
+
+  // Line -n- (non-consecutive)
+  let knownBlue = 0;
+  let unk = 0;
+  for (let i = 0; i < cells.length; i++) {
+    const st = state[cells[i]];
+    if (st === CELL_BLUE) knownBlue++;
+    else if (st === CELL_UNKNOWN) unk++;
+  }
+  const rem = count - knownBlue;
+  if (rem < 0 || rem > unk) return false;
+  const totalWays = nCr(unk, rem);
+  const contigWays = getValidLineContigStarts(cells, count, state).length;
+  return totalWays > contigWays;
+}
+
+/**
+ * Tier 1: Single-constraint exact deductions.
+ * Returns { contradiction: boolean, moves: Array<{ index, value, reason }> }
+ */
+function runTier1(constraints, state) {
+  const moveMap = new Map();
+
+  for (let ci = 0; ci < constraints.length; ci++) {
+    const c = constraints[ci];
+    const { cells, count, mode, kind } = c;
+
+    if (mode === CLUE_PLAIN) {
+      let knownBlue = 0;
+      const unk = [];
+      for (let i = 0; i < cells.length; i++) {
+        const st = state[cells[i]];
+        if (st === CELL_BLUE) knownBlue++;
+        else if (st === CELL_UNKNOWN) unk.push(cells[i]);
+      }
+      const rem = count - knownBlue;
+      if (rem < 0 || rem > unk.length) {
+        return { contradiction: true, moves: [] };
+      }
+      if (unk.length === 0) continue;
+      if (rem === 0) {
+        for (let i = 0; i < unk.length; i++) {
+          if (!moveMap.has(unk[i])) {
+            moveMap.set(unk[i], { index: unk[i], value: CELL_BLACK, sources: [c], tier: 1 });
+          }
+        }
+      } else if (rem === unk.length) {
+        for (let i = 0; i < unk.length; i++) {
+          if (!moveMap.has(unk[i])) {
+            moveMap.set(unk[i], { index: unk[i], value: CELL_BLUE, sources: [c], tier: 1 });
+          }
+        }
+      }
+    } else if (kind === 'ring') {
+      const masks = getValidRingMasks(c, state);
+      if (masks.length === 0) {
+        return { contradiction: true, moves: [] };
+      }
+      let andMask = 63;
+      let orMask = 0;
+      for (let i = 0; i < masks.length; i++) {
+        andMask &= masks[i];
+        orMask |= masks[i];
+      }
+      for (let s = 0; s < 6; s++) {
+        const idx = c.ringSlots[s];
+        if (idx >= 0 && state[idx] === CELL_UNKNOWN) {
+          if ((andMask >> s) & 1) {
+            if (!moveMap.has(idx)) {
+              moveMap.set(idx, { index: idx, value: CELL_BLUE, sources: [c], tier: 1 });
+            }
+          } else if (!((orMask >> s) & 1)) {
+            if (!moveMap.has(idx)) {
+              moveMap.set(idx, { index: idx, value: CELL_BLACK, sources: [c], tier: 1 });
+            }
+          }
+        }
+      }
+    } else if (kind === 'line' && mode === CLUE_CONSECUTIVE) {
+      const starts = getValidLineContigStarts(cells, count, state);
+      if (starts.length === 0) {
+        return { contradiction: true, moves: [] };
+      }
+      const L = cells.length;
+      for (let i = 0; i < L; i++) {
+        const idx = cells[i];
+        if (state[idx] !== CELL_UNKNOWN) continue;
+        let canBlue = false;
+        let canBlack = false;
+        for (let k = 0; k < starts.length; k++) {
+          const s = starts[k];
+          const inside = s >= 0 && i >= s && i < s + count;
+          if (inside) canBlue = true;
+          else canBlack = true;
+          if (canBlue && canBlack) break;
+        }
+        if (canBlue && !canBlack) {
+          if (!moveMap.has(idx)) {
+            moveMap.set(idx, { index: idx, value: CELL_BLUE, sources: [c], tier: 1 });
+          }
+        } else if (!canBlue && canBlack) {
+          if (!moveMap.has(idx)) {
+            moveMap.set(idx, { index: idx, value: CELL_BLACK, sources: [c], tier: 1 });
+          }
+        }
+      }
+    } else if (kind === 'line' && mode === CLUE_NONCONSECUTIVE) {
+      if (!isConstraintSatisfiable(c, state)) {
+        return { contradiction: true, moves: [] };
+      }
+      const L = cells.length;
+      for (let i = 0; i < L; i++) {
+        const idx = cells[i];
+        if (state[idx] !== CELL_UNKNOWN) continue;
+
+        state[idx] = CELL_BLACK;
+        const okBlack = isConstraintSatisfiable(c, state);
+        state[idx] = CELL_BLUE;
+        const okBlue = isConstraintSatisfiable(c, state);
+        state[idx] = CELL_UNKNOWN;
+
+        if (!okBlack && !okBlue) {
+          return { contradiction: true, moves: [] };
+        }
+        if (okBlue && !okBlack) {
+          if (!moveMap.has(idx)) {
+            moveMap.set(idx, { index: idx, value: CELL_BLUE, sources: [c], tier: 1 });
+          }
+        } else if (!okBlue && okBlack) {
+          if (!moveMap.has(idx)) {
+            moveMap.set(idx, { index: idx, value: CELL_BLACK, sources: [c], tier: 1 });
+          }
+        }
+      }
+    }
+  }
+
+  return { contradiction: false, moves: Array.from(moveMap.values()) };
+}
+
+/**
+ * Computes tightened [minBlue, maxBlue] on a subset `subsetSet` for a `{n}`/`-n-` constraint.
+ */
+function subsetBoundsForStructuredConstraint(c, subsetSet, state) {
+  let minB = Infinity;
+  let maxB = -Infinity;
+
+  if (c.kind === 'ring') {
+    const masks = getValidRingMasks(c, state);
+    if (masks.length === 0) return { minB: 1, maxB: 0 };
+    for (let k = 0; k < masks.length; k++) {
+      const m = masks[k];
+      let b = 0;
+      for (let s = 0; s < 6; s++) {
+        const idx = c.ringSlots[s];
+        if (idx >= 0 && subsetSet.has(idx) && ((m >> s) & 1)) b++;
+      }
+      if (b < minB) minB = b;
+      if (b > maxB) maxB = b;
+    }
+    return { minB, maxB };
+  }
+
+  if (c.kind === 'line' && c.mode === CLUE_CONSECUTIVE) {
+    const starts = getValidLineContigStarts(c.cells, c.count, state);
+    if (starts.length === 0) return { minB: 1, maxB: 0 };
+    for (let k = 0; k < starts.length; k++) {
+      const s = starts[k];
+      let b = 0;
+      for (let i = 0; i < c.cells.length; i++) {
+        const idx = c.cells[i];
+        if (subsetSet.has(idx) && s >= 0 && i >= s && i < s + c.count) b++;
+      }
+      if (b < minB) minB = b;
+      if (b > maxB) maxB = b;
+    }
+    return { minB, maxB };
+  }
+
+  return null;
+}
+
+/**
+ * Tier 2: Pairwise overlap / subset deductions + coupled structured-pair filtering.
+ */
+function runTier2(constraints, state) {
+  const moveMap = new Map();
+
+  // Precompute unknown arrays and remaining blue counts for each constraint
+  const info = [];
+  for (let i = 0; i < constraints.length; i++) {
+    const c = constraints[i];
+    const unk = [];
+    let knownBlue = 0;
+    for (let k = 0; k < c.cells.length; k++) {
+      const idx = c.cells[k];
+      const st = state[idx];
+      if (st === CELL_BLUE) knownBlue++;
+      else if (st === CELL_UNKNOWN) unk.push(idx);
+    }
+    const rem = c.count - knownBlue;
+    if (rem < 0 || rem > unk.length) {
+      return { contradiction: true, moves: [] };
+    }
+    if (unk.length === 0) continue;
+    info.push({ c, unk, unkSet: new Set(unk), rem });
+  }
+
+  for (let i = 0; i < info.length; i++) {
+    const A = info[i];
+    for (let j = i + 1; j < info.length; j++) {
+      const B = info[j];
+
+      // Compute intersection I, Aonly, Bonly
+      const inter = [];
+      const aOnly = [];
+      for (let k = 0; k < A.unk.length; k++) {
+        const idx = A.unk[k];
+        if (B.unkSet.has(idx)) inter.push(idx);
+        else aOnly.push(idx);
+      }
+      if (inter.length === 0) continue;
+
+      const bOnly = [];
+      for (let k = 0; k < B.unk.length; k++) {
+        const idx = B.unk[k];
+        if (!A.unkSet.has(idx)) bOnly.push(idx);
+      }
+
+      let minI = Math.max(0, A.rem - aOnly.length, B.rem - bOnly.length);
+      let maxI = Math.min(inter.length, A.rem, B.rem);
+
+      // Tighten with structured {n}/-n- bounds if available
+      const interSet = new Set(inter);
+      if (A.c.mode !== CLUE_PLAIN) {
+        const bnd = subsetBoundsForStructuredConstraint(A.c, interSet, state);
+        if (bnd) {
+          if (bnd.minB > minI) minI = bnd.minB;
+          if (bnd.maxB < maxI) maxI = bnd.maxB;
+        }
+      }
+      if (B.c.mode !== CLUE_PLAIN) {
+        const bnd = subsetBoundsForStructuredConstraint(B.c, interSet, state);
+        if (bnd) {
+          if (bnd.minB > minI) minI = bnd.minB;
+          if (bnd.maxB < maxI) maxI = bnd.maxB;
+        }
+      }
+
+      if (minI > maxI) {
+        return { contradiction: true, moves: [] };
+      }
+
+      const record = (arr, val) => {
+        for (let k = 0; k < arr.length; k++) {
+          const idx = arr[k];
+          const prev = moveMap.get(idx);
+          if (prev && prev.value !== val) return false;
+          if (!prev) {
+            moveMap.set(idx, { index: idx, value: val, sources: [A.c, B.c], tier: 2 });
+          }
+        }
+        return true;
+      };
+
+      // Deductions on Aonly
+      if (aOnly.length > 0) {
+        if (A.rem - maxI === aOnly.length) {
+          if (!record(aOnly, CELL_BLUE)) return { contradiction: true, moves: [] };
+        }
+        if (A.rem - minI === 0) {
+          if (!record(aOnly, CELL_BLACK)) return { contradiction: true, moves: [] };
+        }
+      }
+
+      // Deductions on Bonly
+      if (bOnly.length > 0) {
+        if (B.rem - maxI === bOnly.length) {
+          if (!record(bOnly, CELL_BLUE)) return { contradiction: true, moves: [] };
+        }
+        if (B.rem - minI === 0) {
+          if (!record(bOnly, CELL_BLACK)) return { contradiction: true, moves: [] };
+        }
+      }
+
+      // Deductions on intersection itself
+      if (minI === inter.length) {
+        if (!record(inter, CELL_BLUE)) return { contradiction: true, moves: [] };
+      } else if (maxI === 0) {
+        if (!record(inter, CELL_BLACK)) return { contradiction: true, moves: [] };
+      }
+
+      // Exact filtering for structured constraint paired with another constraint
+      const filterStructured = (S, Other) => {
+        if (S.c.kind === 'ring' && S.c.mode !== CLUE_PLAIN) {
+          const masks = getValidRingMasks(S.c, state);
+          let andM = 63;
+          let orM = 0;
+          let validCount = 0;
+          for (let k = 0; k < masks.length; k++) {
+            const m = masks[k];
+            // Temporarily apply ring assignment to unknowns of S
+            for (let s = 0; s < 6; s++) {
+              const idx = S.c.ringSlots[s];
+              if (idx >= 0 && S.unkSet.has(idx)) {
+                state[idx] = ((m >> s) & 1) ? CELL_BLUE : CELL_BLACK;
+              }
+            }
+            const ok = isConstraintSatisfiable(Other.c, state);
+            // Restore
+            for (let u = 0; u < S.unk.length; u++) state[S.unk[u]] = CELL_UNKNOWN;
+            if (ok) {
+              validCount++;
+              andM &= m;
+              orM |= m;
+            }
+          }
+          if (validCount === 0) return false;
+          for (let s = 0; s < 6; s++) {
+            const idx = S.c.ringSlots[s];
+            if (idx >= 0 && S.unkSet.has(idx)) {
+              if ((andM >> s) & 1) {
+                if (!record([idx], CELL_BLUE)) return false;
+              } else if (!((orM >> s) & 1)) {
+                if (!record([idx], CELL_BLACK)) return false;
+              }
+            }
+          }
+        } else if (S.c.kind === 'line' && S.c.mode === CLUE_CONSECUTIVE) {
+          const starts = getValidLineContigStarts(S.c.cells, S.c.count, state);
+          const validStarts = [];
+          for (let k = 0; k < starts.length; k++) {
+            const stPos = starts[k];
+            for (let p = 0; p < S.c.cells.length; p++) {
+              const idx = S.c.cells[p];
+              if (S.unkSet.has(idx)) {
+                state[idx] = (stPos >= 0 && p >= stPos && p < stPos + S.c.count) ? CELL_BLUE : CELL_BLACK;
+              }
+            }
+            const ok = isConstraintSatisfiable(Other.c, state);
+            for (let u = 0; u < S.unk.length; u++) state[S.unk[u]] = CELL_UNKNOWN;
+            if (ok) validStarts.push(stPos);
+          }
+          if (validStarts.length === 0) return false;
+          for (let p = 0; p < S.c.cells.length; p++) {
+            const idx = S.c.cells[p];
+            if (!S.unkSet.has(idx)) continue;
+            let canB = false;
+            let canK = false;
+            for (let k = 0; k < validStarts.length; k++) {
+              const stPos = validStarts[k];
+              if (stPos >= 0 && p >= stPos && p < stPos + S.c.count) canB = true;
+              else canK = true;
+              if (canB && canK) break;
+            }
+            if (canB && !canK) {
+              if (!record([idx], CELL_BLUE)) return false;
+            } else if (!canB && canK) {
+              if (!record([idx], CELL_BLACK)) return false;
+            }
+          }
+        }
+        return true;
+      };
+
+      if (!filterStructured(A, B)) return { contradiction: true, moves: [] };
+      if (!filterStructured(B, A)) return { contradiction: true, moves: [] };
+    }
+  }
+
+  return { contradiction: false, moves: Array.from(moveMap.values()) };
+}
+
+/**
+ * Propagates Tier 1 + Tier 2 to fixpoint on a cloned state using a FIXED set of already-visible constraints.
+ * Used for 1-step hypothetical contradiction / bifurcation proofs.
+ */
+function propagateFixedConstraints(constraints, state) {
+  while (true) {
+    const t1 = runTier1(constraints, state);
+    if (t1.contradiction) return false;
+    if (t1.moves.length > 0) {
+      for (let i = 0; i < t1.moves.length; i++) {
+        state[t1.moves[i].index] = t1.moves[i].value;
+      }
+      continue;
+    }
+    const t2 = runTier2(constraints, state);
+    if (t2.contradiction) return false;
+    if (t2.moves.length > 0) {
+      for (let i = 0; i < t2.moves.length; i++) {
+        state[t2.moves[i].index] = t2.moves[i].value;
+      }
+      continue;
+    }
+    break;
+  }
+  // Final satisfiability check on all constraints
+  for (let i = 0; i < constraints.length; i++) {
+    if (!isConstraintSatisfiable(constraints[i], state)) return false;
+  }
+  return true;
+}
+
+/**
+ * Tier 3A: Connected-component exact backtracking search (bounded) with global remaining bounds.
+ * 100% sound: only forces variables that take the same value in ALL valid solutions of the component.
+ */
+function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, maxNodes = 4000) {
+  const localConstraints = constraints.filter((c) => c.kind !== 'global');
+  let totalUnk = 0;
+  let totalKnownBlue = 0;
+  for (let i = 0; i < state.length; i++) {
+    if (state[i] === CELL_UNKNOWN) totalUnk++;
+    else if (state[i] === CELL_BLUE) totalKnownBlue++;
+  }
+  const remGlobal = totalBlue - totalKnownBlue;
+
+  // Build adjacency between unknown cells appearing in local constraints
+  const varToCons = new Map();
+  const activeLocal = [];
+  for (let ci = 0; ci < localConstraints.length; ci++) {
+    const c = localConstraints[ci];
+    const unk = [];
+    for (let k = 0; k < c.cells.length; k++) {
+      if (state[c.cells[k]] === CELL_UNKNOWN) unk.push(c.cells[k]);
+    }
+    if (unk.length === 0) continue;
+    const entry = { c, unk };
+    const idx = activeLocal.length;
+    activeLocal.push(entry);
+    for (let k = 0; k < unk.length; k++) {
+      const v = unk[k];
+      if (!varToCons.has(v)) varToCons.set(v, []);
+      varToCons.get(v).push(idx);
+    }
+  }
+
+  // If total unknowns on whole board is small, also allow solving all unknowns together with global constraint!
+  const visitedCons = new Uint8Array(activeLocal.length);
+  const moves = [];
+
+  const solveComponent = (compVars, compCons, useExactGlobal) => {
+    const kVars = compVars.length;
+    if (kVars === 0 || kVars > maxCompVars) return;
+
+    // Order variables by highest constraint degree first (MRV heuristic)
+    const varConsList = compVars.map((v) =>
+      compCons.filter((c) => c.cells.includes(v))
+    );
+    const order = compVars
+      .map((v, i) => ({ v, deg: varConsList[i].length }))
+      .sort((a, b) => b.deg - a.deg)
+      .map((o) => o.v);
+
+    const orderedCons = order.map((v) =>
+      compCons.filter((c) => c.cells.includes(v))
+    );
+
+    const outsideUnk = totalUnk - kVars;
+    const minCompBlue = useExactGlobal ? remGlobal : Math.max(0, remGlobal - outsideUnk);
+    const maxCompBlue = useExactGlobal ? remGlobal : Math.min(kVars, remGlobal);
+
+    const seenBlue = new Uint8Array(kVars);
+    const seenBlack = new Uint8Array(kVars);
+    let nodes = 0;
+    let aborted = false;
+    let solCount = 0;
+
+    const work = state.slice();
+
+    const dfs = (depth, bluesSoFar) => {
+      if (aborted) return;
+      nodes++;
+      if (nodes > maxNodes) {
+        aborted = true;
+        return;
+      }
+
+      const left = kVars - depth;
+      if (bluesSoFar > maxCompBlue || bluesSoFar + left < minCompBlue) return;
+
+      if (depth === kVars) {
+        solCount++;
+        for (let i = 0; i < kVars; i++) {
+          if (work[order[i]] === CELL_BLUE) seenBlue[i] = 1;
+          else seenBlack[i] = 1;
+        }
+        return;
+      }
+
+      const v = order[depth];
+      const checkCons = orderedCons[depth];
+
+      // Try BLACK then BLUE
+      work[v] = CELL_BLACK;
+      let ok = true;
+      for (let i = 0; i < checkCons.length; i++) {
+        if (!isConstraintSatisfiable(checkCons[i], work)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) dfs(depth + 1, bluesSoFar);
+
+      work[v] = CELL_BLUE;
+      ok = true;
+      for (let i = 0; i < checkCons.length; i++) {
+        if (!isConstraintSatisfiable(checkCons[i], work)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) dfs(depth + 1, bluesSoFar + 1);
+
+      work[v] = CELL_UNKNOWN;
+    };
+
+    dfs(0, 0);
+
+    if (!aborted && solCount > 0) {
+      for (let i = 0; i < kVars; i++) {
+        if (seenBlue[i] && !seenBlack[i]) {
+          moves.push({ index: order[i], value: CELL_BLUE, sources: compCons.slice(0, 3), tier: 3 });
+        } else if (!seenBlue[i] && seenBlack[i]) {
+          moves.push({ index: order[i], value: CELL_BLACK, sources: compCons.slice(0, 3), tier: 3 });
+        }
+      }
+    }
+  };
+
+  // Connected components of local constraints
+  for (let start = 0; start < activeLocal.length; start++) {
+    if (visitedCons[start]) continue;
+    const queue = [start];
+    visitedCons[start] = 1;
+    const compCons = [];
+    const compVarSet = new Set();
+
+    while (queue.length > 0) {
+      const ci = queue.shift();
+      const entry = activeLocal[ci];
+      compCons.push(entry.c);
+      for (let k = 0; k < entry.unk.length; k++) {
+        const v = entry.unk[k];
+        if (!compVarSet.has(v)) {
+          compVarSet.add(v);
+          const nbrs = varToCons.get(v) || [];
+          for (let n = 0; n < nbrs.length; n++) {
+            if (!visitedCons[nbrs[n]]) {
+              visitedCons[nbrs[n]] = 1;
+              queue.push(nbrs[n]);
+            }
+          }
+        }
+      }
+    }
+
+    if (compCons.length >= 2 && compVarSet.size <= maxCompVars) {
+      const compVars = Array.from(compVarSet);
+      solveComponent(compVars, compCons, compVars.length === totalUnk);
+      if (moves.length > 0) return moves;
+    }
+  }
+
+  // Endgame: if entire board has <= 16 unknowns remaining, solve globally with REMAINING count!
+  if (totalUnk > 0 && totalUnk <= maxCompVars) {
+    const allUnk = [];
+    for (let i = 0; i < state.length; i++) {
+      if (state[i] === CELL_UNKNOWN) allUnk.push(i);
+    }
+    const allCons = activeLocal.map((e) => e.c);
+    solveComponent(allUnk, allCons, true);
+  }
+
+  return moves;
+}
+
+/**
+ * Tier 3B: 1-Step Refutation & Bifurcation Consensus.
+ * Tests assuming each frontier unknown cell is BLUE vs BLACK and propagates Tier 1+2
+ * over ALREADY-VISIBLE constraints.
+ */
+function runTier3Refutation(constraints, state) {
+  // Collect frontier unknown cells ordered by how many local constraints touch them
+  const deg = new Map();
+  for (let ci = 0; ci < constraints.length; ci++) {
+    const c = constraints[ci];
+    if (c.kind === 'global') continue;
+    for (let k = 0; k < c.cells.length; k++) {
+      const idx = c.cells[k];
+      if (state[idx] === CELL_UNKNOWN) {
+        deg.set(idx, (deg.get(idx) || 0) + 1);
+      }
+    }
+  }
+
+  const candidates = Array.from(deg.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 24)
+    .map((e) => e[0]);
+
+  for (let i = 0; i < candidates.length; i++) {
+    const u = candidates[i];
+
+    const sBlue = state.slice();
+    sBlue[u] = CELL_BLUE;
+    const okBlue = propagateFixedConstraints(constraints, sBlue);
+
+    const sBlack = state.slice();
+    sBlack[u] = CELL_BLACK;
+    const okBlack = propagateFixedConstraints(constraints, sBlack);
+
+    if (!okBlue && !okBlack) {
+      return { contradiction: true, moves: [] };
+    }
+    if (!okBlue && okBlack) {
+      return {
+        contradiction: false,
+        moves: [{ index: u, value: CELL_BLACK, sources: constraints.filter((c) => c.kind !== 'global' && c.cells.includes(u)).slice(0, 3), tier: 3, proof: 'contradiction' }],
+      };
+    }
+    if (okBlue && !okBlack) {
+      return {
+        contradiction: false,
+        moves: [{ index: u, value: CELL_BLUE, sources: constraints.filter((c) => c.kind !== 'global' && c.cells.includes(u)).slice(0, 3), tier: 3, proof: 'contradiction' }],
+      };
+    }
+
+    // Both consistent: check bifurcation consensus (cells forced identically in both branches!)
+    const consensus = [];
+    for (let w = 0; w < state.length; w++) {
+      if (state[w] === CELL_UNKNOWN && sBlue[w] !== CELL_UNKNOWN && sBlue[w] === sBlack[w]) {
+        consensus.push({
+          index: w,
+          value: sBlue[w],
+          sources: constraints.filter((c) => c.kind !== 'global' && (c.cells.includes(w) || c.cells.includes(u))).slice(0, 3),
+          tier: 3,
+          proof: 'consensus',
+        });
+      }
+    }
+    if (consensus.length > 0) {
+      return { contradiction: false, moves: consensus };
+    }
+  }
+
+  return { contradiction: false, moves: [] };
+}
+
+/**
+ * Finds the next logically deducible move(s) from the player's CURRENT board state.
+ * Used both by the full solver and by the in-game Hint feature!
+ */
+export function findNextLogicalStep(puzzle, state, maxTier = 3) {
+  const constraints = buildActiveConstraints(puzzle, state);
+
+  const t1 = runTier1(constraints, state);
+  if (t1.contradiction) return { contradiction: true, tier: 1, moves: [] };
+  if (t1.moves.length > 0) return { contradiction: false, tier: 1, moves: t1.moves };
+
+  if (maxTier < 2) return { contradiction: false, tier: 0, moves: [] };
+
+  const t2 = runTier2(constraints, state);
+  if (t2.contradiction) return { contradiction: true, tier: 2, moves: [] };
+  if (t2.moves.length > 0) return { contradiction: false, tier: 2, moves: t2.moves };
+
+  if (maxTier < 3) return { contradiction: false, tier: 0, moves: [] };
+
+  // Tier 3B (fast refutation) first, then Tier 3A (exact component search)
+  const t3r = runTier3Refutation(constraints, state);
+  if (t3r.contradiction) return { contradiction: true, tier: 3, moves: [] };
+  if (t3r.moves.length > 0) return { contradiction: false, tier: 3, moves: t3r.moves };
+
+  const t3c = runTier3Components(constraints, state, puzzle.totalBlue);
+  if (t3c.length > 0) return { contradiction: false, tier: 3, moves: t3c };
+
+  return { contradiction: false, tier: 0, moves: [] };
+}
+
+/**
+ * Simulates a complete human pure-logic solve of `puzzle` from its initial revealed cells.
+ *
+ * Returns:
+ *   solved: boolean (true iff 100% of cells were logically deduced with zero guesses!)
+ *   state: final Int8Array cell states
+ *   remainingUnknown: number of stuck cells
+ *   maxTier: highest deduction tier required (1, 2, or 3)
+ *   tierCounts: { 1: n1, 2: n2, 3: n3 }
+ *   usedGlobalRemaining: boolean
+ *   stuckFrontier: array of unknown cell indices adjacent to revealed cells when stuck
+ */
+export function solvePuzzle(puzzle, options = {}) {
+  const maxTier = options.maxTier ?? 3;
+  const n = puzzle.cells.length;
+  const state = new Int8Array(n);
+  state.fill(CELL_UNKNOWN);
+
+  for (let i = 0; i < puzzle.initialRevealed.length; i++) {
+    const idx = puzzle.initialRevealed[i];
+    state[idx] = puzzle.solution[idx];
+  }
+
+  let unknowns = n - puzzle.initialRevealed.length;
+  let maxTierUsed = 1;
+  const tierCounts = { 1: 0, 2: 0, 3: 0 };
+  let usedGlobalRemaining = false;
+
+  while (unknowns > 0) {
+    const step = findNextLogicalStep(puzzle, state, maxTier);
+    if (step.contradiction) {
+      return {
+        solved: false,
+        contradiction: true,
+        state,
+        remainingUnknown: unknowns,
+        maxTier: maxTierUsed,
+        tierCounts,
+        usedGlobalRemaining,
+      };
+    }
+    if (step.moves.length === 0) break;
+
+    if (step.tier > maxTierUsed) maxTierUsed = step.tier;
+    tierCounts[step.tier]++;
+
+    let applied = 0;
+    for (let i = 0; i < step.moves.length; i++) {
+      const m = step.moves[i];
+      if (state[m.index] === CELL_UNKNOWN) {
+        // Soundness check against true solution
+        if (m.value !== puzzle.solution[m.index]) {
+          throw new Error(
+            `Solver soundness bug! Deduced cell ${m.index}=${m.value} (tier ${step.tier}) but solution=${puzzle.solution[m.index]}`
+          );
+        }
+        state[m.index] = m.value;
+        unknowns--;
+        applied++;
+        if (m.sources && m.sources.some((s) => s.kind === 'global')) {
+          usedGlobalRemaining = true;
+        }
+      }
+    }
+    if (applied === 0) break;
+  }
+
+  // Collect stuck frontier cells (useful for generator when adding an unlocking clue/reveal)
+  const stuckFrontier = [];
+  if (unknowns > 0) {
+    for (let i = 0; i < n; i++) {
+      if (state[i] !== CELL_UNKNOWN) continue;
+      const cell = puzzle.cells[i];
+      const touchesRevealed = cell.neighbors.some((nb) => state[nb] !== CELL_UNKNOWN);
+      if (touchesRevealed) stuckFrontier.push(i);
+    }
+    if (stuckFrontier.length === 0) {
+      for (let i = 0; i < n; i++) {
+        if (state[i] === CELL_UNKNOWN) stuckFrontier.push(i);
+      }
+    }
+  }
+
+  return {
+    solved: unknowns === 0,
+    contradiction: false,
+    state,
+    remainingUnknown: unknowns,
+    maxTier: maxTierUsed,
+    tierCounts,
+    usedGlobalRemaining,
+    stuckFrontier,
+  };
+}

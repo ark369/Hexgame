@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Hexcells Mobile — Infinite Logic Puzzles</title>
+  <meta name="description" content="A standalone, phone-optimized Hexcells Infinite logic puzzle game with exact rules, zero-guess procedural boards, 8-digit seeds, daily puzzles, and touch controls.">
+  <meta name="theme-color" content="#f3f5f8" id="meta-theme-color">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Hexcells">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" href="./icon.svg">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top HUD Bar -->
+    <header class="top-hud">
+      <div class="hud-left">
+        <button id="btn-seed-menu" class="seed-chip" type="button" aria-label="Choose board size or enter seed">
+          <span id="hud-diff-badge" class="seed-chip-badge">Classic</span>
+          <span class="seed-chip-sep" aria-hidden="true"></span>
+          <span id="hud-seed-num" class="seed-chip-num">00000000</span>
+          <svg class="seed-chip-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
+      </div>
+
+      <div class="hud-right">
+        <div id="hud-mistakes-pill" class="stat-pill stat-pill-mistakes" title="Mistakes">
+          <svg class="stat-mini-hex" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+          <span id="hud-mistakes" class="stat-val">0</span>
+        </div>
+
+        <div id="hud-remaining-pill" class="stat-pill stat-pill-remaining" title="Remaining blue hexes">
+          <svg class="stat-mini-hex" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <polygon points="18,3 23,12 18,21 6,21 1,12 6,3"></polygon>
+          </svg>
+          <span id="hud-remaining" class="stat-val">0</span>
+        </div>
+
+        <button id="btn-settings" class="icon-btn" type="button" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Full-Bleed Interactive Hex Board -->
+    <main class="board-stage" aria-label="Hexcells puzzle board">
+      <div id="stage-toast" class="stage-toast" role="status" aria-live="polite"></div>
+      <svg id="board-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Interactive Hexcells board"></svg>
+
+      <div class="stage-floating-actions">
+        <button id="btn-clear-guides" class="floating-chip is-hidden" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+          <span>Clear Guides</span>
+        </button>
+
+        <button id="btn-reset-view" class="floating-chip is-hidden" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <polyline points="9 21 3 21 3 15"></polyline>
+            <line x1="21" y1="3" x2="14" y2="10"></line>
+            <line x1="3" y1="21" x2="10" y2="14"></line>
+          </svg>
+          <span>Fit Board</span>
+        </button>
+      </div>
+    </main>
+
+    <!-- Bottom Thumb Dock -->
+    <footer class="thumb-dock">
+      <div id="mode-switcher" class="mode-switcher" data-mode="blue" role="radiogroup" aria-label="Hex action mode">
+        <div class="mode-slider" aria-hidden="true"></div>
+        <button id="btn-mode-blue" class="mode-btn is-active" type="button" role="radio" aria-checked="true">
+          <svg class="mode-hex-dot" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <polygon points="18,3 23,12 18,21 6,21 1,12 6,3"></polygon>
+          </svg>
+          <span>Blue</span>
+        </button>
+        <button id="btn-mode-black" class="mode-btn" type="button" role="radio" aria-checked="false">
+          <svg class="mode-hex-dot" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <polygon points="18,3 23,12 18,21 6,21 1,12 6,3"></polygon>
+          </svg>
+          <span>Black</span>
+        </button>
+      </div>
+
+      <div class="dock-actions">
+        <button id="btn-hint" class="dock-btn" type="button" aria-label="Logical hint">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 18h6"></path>
+            <path d="M10 22h4"></path>
+            <path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"></path>
+          </svg>
+          <span>Hint</span>
+        </button>
+
+        <button id="btn-quick-new" class="dock-btn dock-btn-primary" type="button" aria-label="Generate random board">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="16 3 21 3 21 8"></polyline>
+            <line x1="4" y1="20" x2="21" y2="3"></line>
+            <polyline points="21 16 21 21 16 21"></polyline>
+            <line x1="15" y1="15" x2="21" y2="21"></line>
+            <line x1="4" y1="4" x2="9" y2="9"></line>
+          </svg>
+          <span>New</span>
+        </button>
+
+        <button id="btn-rules" class="dock-btn" type="button" aria-label="Rules and controls">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+          <span>Rules</span>
+        </button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Shared Sheet Backdrop -->
+  <div id="sheet-backdrop" class="sheet-backdrop" aria-hidden="true"></div>
+
+  <!-- Sheet 1: New Puzzle / Seed / Daily -->
+  <section id="sheet-new-game" class="bottom-sheet" aria-hidden="true" aria-labelledby="title-new-game">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-header">
+      <h1 id="title-new-game" class="sheet-title">Hexcells Infinite</h1>
+      <button class="sheet-close" data-close-sheet type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="sheet-body">
+      <div class="daily-card">
+        <div class="daily-meta">
+          <span class="daily-eyebrow">Daily Infinite Seed</span>
+          <span id="daily-date-label" class="daily-date">Today</span>
+          <span id="daily-status-label" class="daily-sub">Classic zero-guess puzzle</span>
+        </div>
+        <button id="btn-play-daily" class="pill-btn" type="button">Play Daily</button>
+      </div>
+
+      <div>
+        <div class="section-label">Board Size &amp; Logic Tier</div>
+        <div class="diff-grid" id="diff-grid">
+          <button class="diff-card" data-diff="small" type="button">
+            <span class="diff-name">Compact</span>
+            <span class="diff-sub">Easy · Quick Break</span>
+            <span class="diff-cells">20–28 hexes</span>
+          </button>
+          <button class="diff-card is-selected" data-diff="medium" type="button">
+            <span class="diff-name">Classic</span>
+            <span class="diff-sub">Medium · Phone Fit</span>
+            <span class="diff-cells">32–44 hexes</span>
+          </button>
+          <button class="diff-card" data-diff="large" type="button">
+            <span class="diff-name">Infinite</span>
+            <span class="diff-sub">Hard · Deep Logic</span>
+            <span class="diff-cells">46–62 hexes</span>
+          </button>
+          <button class="diff-card" data-diff="xl" type="button">
+            <span class="diff-name">Master</span>
+            <span class="diff-sub">XL · Pinch &amp; Zoom</span>
+            <span class="diff-cells">64–82 hexes</span>
+          </button>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-label">8-Digit Seed</div>
+        <div class="seed-input-row">
+          <input id="input-seed" class="seed-input" type="text" inputmode="numeric" maxlength="12" placeholder="12345678" aria-label="Puzzle seed">
+          <button id="btn-roll-seed" class="icon-btn" type="button" title="Roll random seed" aria-label="Roll random seed">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="8.5" cy="15.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/></svg>
+          </button>
+        </div>
+        <div class="seed-action-row">
+          <button id="btn-start-seed" class="pill-btn" type="button">Generate Board</button>
+          <button id="btn-share-seed" class="pill-btn pill-btn-secondary" type="button">Copy Link</button>
+        </div>
+      </div>
+
+      <div class="stats-strip">
+        <div class="stats-item">
+          <span id="stat-solved" class="stats-item-val">0</span>
+          <span class="stats-item-lbl">Solved</span>
+        </div>
+        <div class="stats-item">
+          <span id="stat-perfect" class="stats-item-val">0</span>
+          <span class="stats-item-lbl">Perfect</span>
+        </div>
+        <div class="stats-item">
+          <span id="stat-streak" class="stats-item-val">0</span>
+          <span class="stats-item-lbl">Streak</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Sheet 2: Settings -->
+  <section id="sheet-settings" class="bottom-sheet" aria-hidden="true" aria-labelledby="title-settings">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-header">
+      <h2 id="title-settings" class="sheet-title">Settings</h2>
+      <button class="sheet-close" data-close-sheet type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="sheet-body">
+      <div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-name">Dark Theme</span>
+            <span class="setting-desc">Calm low-glare slate palette for night play</span>
+          </div>
+          <button id="toggle-dark" class="toggle-switch" role="switch" aria-checked="false" type="button"></button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-name">Sound Effects</span>
+            <span class="setting-desc">Melodic marimba chimes inspired by Hexcells</span>
+          </div>
+          <button id="toggle-sound" class="toggle-switch" role="switch" aria-checked="true" type="button"></button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-name">Haptic Feedback</span>
+            <span class="setting-desc">Subtle touch vibrations on mobile devices</span>
+          </div>
+          <button id="toggle-haptics" class="toggle-switch" role="switch" aria-checked="true" type="button"></button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-name">Long-Press Opposite Action</span>
+            <span class="setting-desc">Hold an orange hex to quickly mark Blue/Black without switching modes</span>
+          </div>
+          <button id="toggle-longpress" class="toggle-switch" role="switch" aria-checked="true" type="button"></button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-name">Auto-Dim Completed Clues</span>
+            <span class="setting-desc">Automatically dim clues once every hex in their scope is uncovered</span>
+          </div>
+          <button id="toggle-autodim" class="toggle-switch" role="switch" aria-checked="false" type="button"></button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <span class="setting-name">Countdown Clue Numbers</span>
+            <span class="setting-desc">Optional QOL: show unfound blues remaining instead of static totals</span>
+          </div>
+          <button id="toggle-countdown" class="toggle-switch" role="switch" aria-checked="false" type="button"></button>
+        </div>
+      </div>
+      <div class="seed-action-row">
+        <button id="btn-restart-board" class="pill-btn pill-btn-secondary" type="button">Restart Current Board</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Sheet 3: Rules & Touch Controls Reference -->
+  <section id="sheet-rules" class="bottom-sheet" aria-hidden="true" aria-labelledby="title-rules">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-header">
+      <h2 id="title-rules" class="sheet-title">Rules &amp; Touch Controls</h2>
+      <button class="sheet-close" data-close-sheet type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="sheet-body">
+      <div class="controls-note">
+        <strong>Touch Controls:</strong> Switch <strong>Blue / Black</strong> at the bottom and tap orange hexes. <strong>Long-press</strong> an orange hex for the opposite action. Tap any <strong>black clue</strong> to dim it. Tap a <strong>blue flower</strong> or <strong>line number</strong> for its guide, or <strong>long-press</strong> to dim it. Drag to pan, pinch to zoom. (Desktop: Left-click = Blue, Right-click = Black / Dim.)
+      </div>
+
+      <div class="rule-list">
+        <div class="rule-card">
+          <div class="rule-swatch swatch-black">3</div>
+          <div class="rule-copy">
+            <strong>Black Hex Clue</strong>
+            <span>Number of touching <strong>Blue</strong> hexes immediately around it (0–6). A <strong>?</strong> gives no clue.</span>
+          </div>
+        </div>
+        <div class="rule-card">
+          <div class="rule-swatch swatch-black">{2}</div>
+          <div class="rule-copy">
+            <strong>Curly Braces {n} — Connected</strong>
+            <span>All <strong>n</strong> blue hexes must be adjacent in a single unbroken chain. Around a black hex, empty gaps break adjacency.</span>
+          </div>
+        </div>
+        <div class="rule-card">
+          <div class="rule-swatch swatch-black">-2-</div>
+          <div class="rule-copy">
+            <strong>Dashes -n- — Not All Connected</strong>
+            <span>The <strong>n</strong> blue hexes are separated into at least two groups (not all in one chain).</span>
+          </div>
+        </div>
+        <div class="rule-card">
+          <div class="rule-swatch swatch-blue">4</div>
+          <div class="rule-copy">
+            <strong>Blue Flower Clue (Radius 2)</strong>
+            <span>Counts <strong>other</strong> blue hexes within 2 hexes (up to 18 cells, excluding itself). Tap to show the flower boundary.</span>
+          </div>
+        </div>
+        <div class="rule-card">
+          <div class="rule-swatch swatch-line">{3}</div>
+          <div class="rule-copy">
+            <strong>Column &amp; Diagonal Lines</strong>
+            <span>Counts blue hexes along that line. <strong>Line numbers ignore gaps</strong> — existing hexes straddling a gap still count as adjacent.</span>
+          </div>
+        </div>
+        <div class="rule-card">
+          <div class="rule-swatch swatch-orange">0</div>
+          <div class="rule-copy">
+            <strong>Zero-Guess Guarantee</strong>
+            <span>Every board is verified solvable by pure logic — including the top <strong>Remaining</strong> blue counter. Resolve every orange hex to win.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Sheet 4: Victory Summary -->
+  <section id="sheet-victory" class="bottom-sheet" aria-hidden="true" aria-labelledby="title-victory">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-body">
+      <div class="victory-banner">
+        <span id="victory-badge" class="victory-badge">Perfect Clear</span>
+        <h2 id="title-victory" class="victory-heading">Board Complete</h2>
+        <span id="victory-seed-meta" class="victory-sub">Classic · #00000000</span>
+      </div>
+
+      <div class="stats-strip">
+        <div class="stats-item">
+          <span id="victory-time" class="stats-item-val">0:00</span>
+          <span class="stats-item-lbl">Time</span>
+        </div>
+        <div class="stats-item">
+          <span id="victory-mistakes" class="stats-item-val">0</span>
+          <span class="stats-item-lbl">Mistakes</span>
+        </div>
+        <div class="stats-item">
+          <span id="victory-streak" class="stats-item-val">1</span>
+          <span class="stats-item-lbl">Streak</span>
+        </div>
+      </div>
+
+      <div class="victory-actions">
+        <button id="btn-victory-share" class="pill-btn pill-btn-secondary" type="button">Share Seed</button>
+        <button id="btn-victory-next" class="pill-btn" type="button">Next Board</button>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
