@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = {
   autoDimResolved: false,  // Off by default (classic manual dim); when On, dims clues with 0 unknowns left
   countdownMode: false,    // Off by default (classic static totals); when On, counts down remaining blues per clue
   lastDifficulty: 'varied',
+  hardMode: false,         // Multi-clue tandem Hard Mode toggle
 };
 
 export const DEFAULT_STATS = {

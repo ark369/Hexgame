@@ -57,8 +57,17 @@ class HexcellsApp {
     this.elapsedMs = 0;
     this.lastTickAt = 0;
 
-    // Selected difficulty inside New Game sheet
+    // Selected difficulty & logic mode inside New Game sheet
     this.pendingDifficulty = this.settings.lastDifficulty || 'varied';
+    this.pendingHardMode = Boolean(this.settings.hardMode);
+
+    // Async Web Worker board generator state
+    this._worker = null;
+    this._workerPending = new Map();
+    this._genRequestId = 0;
+    this._activeGenId = 0;
+    this._loaderTimer = null;
+    this._initWorker();
 
     // Toast timer
     this.toastTimer = null;
@@ -87,14 +96,77 @@ class HexcellsApp {
     this._bootstrapInitialGame();
   }
 
+  _initWorker() {
+    if (typeof Worker === 'undefined') return;
+    try {
+      const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+      worker.addEventListener('message', (e) => {
+        const { requestId, ok, puzzle, error } = e.data || {};
+        const pending = this._workerPending.get(requestId);
+        if (!pending) return;
+        this._workerPending.delete(requestId);
+        if (ok) pending.resolve(puzzle);
+        else pending.reject(new Error(error || 'Worker generation failed'));
+      });
+      worker.addEventListener('error', (err) => {
+        // Gracefully fall back to synchronous generation if module worker fails
+        this._worker = null;
+        for (const pending of this._workerPending.values()) {
+          pending.reject(err);
+        }
+        this._workerPending.clear();
+      });
+      this._worker = worker;
+    } catch (_) {
+      this._worker = null;
+    }
+  }
+
+  _generatePuzzleAsync(seed, difficultyKey, hardMode) {
+    const cleanSeed = normalizeSeed(seed);
+    if (!this._worker) {
+      return Promise.resolve(generatePuzzle(cleanSeed, difficultyKey, { hardMode }));
+    }
+    return new Promise((resolve, reject) => {
+      const requestId = ++this._genRequestId;
+      this._workerPending.set(requestId, { resolve, reject });
+      this._worker.postMessage({ requestId, seed: cleanSeed, difficultyKey, hardMode });
+    }).catch(() => generatePuzzle(cleanSeed, difficultyKey, { hardMode }));
+  }
+
+  _setStageLoader(visible, hardMode = false) {
+    clearTimeout(this._loaderTimer);
+    if (!visible) {
+      this.dom.stageLoader.classList.remove('is-visible', 'is-hard');
+      this.dom.stageLoader.setAttribute('aria-hidden', 'true');
+      return;
+    }
+    this.dom.stageLoaderText.textContent = hardMode ? 'Crafting Hard board…' : 'Crafting board…';
+    this.dom.stageLoader.classList.toggle('is-hard', hardMode);
+    this._loaderTimer = setTimeout(() => {
+      this.dom.stageLoader.classList.add('is-visible');
+      this.dom.stageLoader.setAttribute('aria-hidden', 'false');
+    }, 120);
+  }
+
+  _formatBoardToast(puzzle, isDaily = false) {
+    const tierPreset = DIFFICULTY_PRESETS[puzzle.sizeTier || puzzle.difficulty] || DIFFICULTY_PRESETS.medium;
+    const prefix = isDaily ? 'Daily' : tierPreset.name;
+    const hardSuffix = puzzle.hardMode ? ' Hard' : '';
+    return `${prefix}${hardSuffix} · ${puzzle.cells.length} hexes`;
+  }
+
   _cacheDom() {
     const $ = (id) => document.getElementById(id);
     this.dom = {
       metaTheme: $('meta-theme-color'),
       boardSvg: $('board-svg'),
       stageToast: $('stage-toast'),
+      stageLoader: $('stage-loader'),
+      stageLoaderText: $('stage-loader-text'),
       btnSeedMenu: $('btn-seed-menu'),
       hudDiffBadge: $('hud-diff-badge'),
+      hudHardTag: $('hud-hard-tag'),
       hudSeedNum: $('hud-seed-num'),
       hudMistakesPill: $('hud-mistakes-pill'),
       hudMistakes: $('hud-mistakes'),
@@ -119,6 +191,10 @@ class HexcellsApp {
       dailyDateLabel: $('daily-date-label'),
       dailyStatusLabel: $('daily-status-label'),
       btnPlayDaily: $('btn-play-daily'),
+      logicSwitcher: $('logic-mode-switcher'),
+      btnLogicNormal: $('btn-logic-normal'),
+      btnLogicHard: $('btn-logic-hard'),
+      logicModeDesc: $('logic-mode-desc'),
       diffGrid: $('diff-grid'),
       inputSeed: $('input-seed'),
       btnRollSeed: $('btn-roll-seed'),
@@ -158,9 +234,14 @@ class HexcellsApp {
 
     this.dom.btnQuickNew.addEventListener('click', () => {
       sound.playTick(true);
-      this.startNewPuzzle(generateRandomSeed(), this.settings.lastDifficulty || 'varied', false);
-      const tierPreset = DIFFICULTY_PRESETS[this.puzzle.sizeTier] || DIFFICULTY_PRESETS.medium;
-      this.showToast(`${tierPreset.name} · ${this.puzzle.cells.length} hexes`);
+      const hardMode = Boolean(this.settings.hardMode);
+      this.startNewPuzzle(
+        generateRandomSeed(),
+        this.settings.lastDifficulty || 'varied',
+        false,
+        hardMode,
+        (p) => this.showToast(this._formatBoardToast(p, false))
+      );
     });
 
     this.dom.btnResetView.addEventListener('click', () => {
@@ -184,9 +265,30 @@ class HexcellsApp {
 
     // New Game sheet interactions
     this.dom.btnPlayDaily.addEventListener('click', () => {
+      this.settings.hardMode = this.pendingHardMode;
+      saveSettings(this.settings);
       this.closeAllSheets();
-      this.startNewPuzzle(getDailySeed(), 'large', true);
-      this.showToast(`Daily · ${this.puzzle.cells.length} hexes`);
+      this.startNewPuzzle(
+        getDailySeed(),
+        'large',
+        true,
+        this.pendingHardMode,
+        (p) => this.showToast(this._formatBoardToast(p, true))
+      );
+    });
+
+    this.dom.btnLogicNormal.addEventListener('click', () => {
+      if (!this.pendingHardMode) return;
+      this.pendingHardMode = false;
+      this._syncLogicModeUI();
+      sound.playTick(true);
+    });
+
+    this.dom.btnLogicHard.addEventListener('click', () => {
+      if (this.pendingHardMode) return;
+      this.pendingHardMode = true;
+      this._syncLogicModeUI();
+      sound.playTick(true);
     });
 
     this.dom.diffGrid.querySelectorAll('.diff-card').forEach((card) => {
@@ -206,11 +308,16 @@ class HexcellsApp {
       const seedVal = this.dom.inputSeed.value.trim();
       const seed = seedVal ? normalizeSeed(seedVal) : generateRandomSeed();
       this.settings.lastDifficulty = this.pendingDifficulty;
+      this.settings.hardMode = this.pendingHardMode;
       saveSettings(this.settings);
       this.closeAllSheets();
-      this.startNewPuzzle(seed, this.pendingDifficulty, false);
-      const tierPreset = DIFFICULTY_PRESETS[this.puzzle.sizeTier] || DIFFICULTY_PRESETS.medium;
-      this.showToast(`${tierPreset.name} · ${this.puzzle.cells.length} hexes`);
+      this.startNewPuzzle(
+        seed,
+        this.pendingDifficulty,
+        false,
+        this.pendingHardMode,
+        (p) => this.showToast(this._formatBoardToast(p, false))
+      );
     });
 
     this.dom.btnShareSeed.addEventListener('click', () => this._copyShareLink());
@@ -245,17 +352,27 @@ class HexcellsApp {
     this.dom.btnRestartBoard.addEventListener('click', () => {
       if (!this.puzzle) return;
       this.closeAllSheets();
-      this.startNewPuzzle(this.puzzle.seed, this.puzzle.difficulty, this.isDaily);
-      this.showToast('Board restarted');
+      this.startNewPuzzle(
+        this.puzzle.seed,
+        this.puzzle.difficulty,
+        this.isDaily,
+        Boolean(this.puzzle.hardMode),
+        () => this.showToast('Board restarted')
+      );
     });
 
     // Victory sheet actions
     this.dom.btnVictoryShare.addEventListener('click', () => this._copyShareLink());
     this.dom.btnVictoryNext.addEventListener('click', () => {
       this.closeAllSheets();
-      this.startNewPuzzle(generateRandomSeed(), this.settings.lastDifficulty || 'varied', false);
-      const tierPreset = DIFFICULTY_PRESETS[this.puzzle.sizeTier] || DIFFICULTY_PRESETS.medium;
-      this.showToast(`${tierPreset.name} · ${this.puzzle.cells.length} hexes`);
+      const hardMode = Boolean(this.settings.hardMode);
+      this.startNewPuzzle(
+        generateRandomSeed(),
+        this.settings.lastDifficulty || 'varied',
+        false,
+        hardMode,
+        (p) => this.showToast(this._formatBoardToast(p, false))
+      );
     });
 
     // Desktop keyboard shortcuts
@@ -304,19 +421,29 @@ class HexcellsApp {
     }
   }
 
-  _bootstrapInitialGame() {
-    // 1. Check URL query params (?seed=12345678&size=large or ?daily=1)
+  async _bootstrapInitialGame() {
+    // 1. Check URL query params (?seed=12345678&size=large&hard=1 or ?daily=1&hard=1)
     const params = new URLSearchParams(window.location.search);
+    const hardParam = params.get('hard');
+    const hasHardParam = hardParam !== null;
+    const hardFromUrl = hardParam === '1' || hardParam === 'true';
+
     if (params.get('daily') === '1') {
-      this.startNewPuzzle(getDailySeed(), 'large', true);
+      const hardMode = hasHardParam ? hardFromUrl : Boolean(this.settings.hardMode);
+      if (hasHardParam) {
+        this.settings.hardMode = hardMode;
+        saveSettings(this.settings);
+      }
+      await this.startNewPuzzle(getDailySeed(), 'large', true, hardMode);
       return;
     }
     if (params.has('seed')) {
       const seed = normalizeSeed(params.get('seed'));
       const diff = DIFFICULTY_PRESETS[params.get('size')] ? params.get('size') : 'varied';
       this.settings.lastDifficulty = diff;
+      this.settings.hardMode = hardFromUrl;
       saveSettings(this.settings);
-      this.startNewPuzzle(seed, diff, false);
+      await this.startNewPuzzle(seed, diff, false, hardFromUrl);
       return;
     }
 
@@ -324,13 +451,18 @@ class HexcellsApp {
     const saved = loadActiveGame();
     if (saved && saved.seed && DIFFICULTY_PRESETS[saved.difficulty] && !saved.completed) {
       try {
-        this._restoreSavedGame(saved);
+        await this._restoreSavedGame(saved);
         return;
       } catch (_) {}
     }
 
-    // 3. Otherwise generate a fresh board using selected size / Random Mix
-    this.startNewPuzzle(generateRandomSeed(), this.settings.lastDifficulty || 'varied', false);
+    // 3. Otherwise generate a fresh board using selected size / logic mode
+    await this.startNewPuzzle(
+      generateRandomSeed(),
+      this.settings.lastDifficulty || 'varied',
+      false,
+      Boolean(this.settings.hardMode)
+    );
   }
 
   _applyTheme() {
@@ -357,11 +489,9 @@ class HexcellsApp {
     });
   }
 
-  _syncNewGameSheet() {
-    const todayKey = getDailyDateKey();
-    const todayDate = new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-    this.dom.dailyDateLabel.textContent = todayDate;
-
+  _syncDailyCardStatus() {
+    const isHard = this.pendingHardMode;
+    const todayKey = isHard ? `${getDailyDateKey()}:hard` : getDailyDateKey();
     const done = this.stats.completedDailies[todayKey];
     if (done) {
       this.dom.dailyStatusLabel.textContent =
@@ -370,11 +500,37 @@ class HexcellsApp {
           : `Solved (${done.mistakes} mistake${done.mistakes === 1 ? '' : 's'})`;
       this.dom.btnPlayDaily.textContent = 'Replay Daily';
     } else {
-      this.dom.dailyStatusLabel.textContent = `Seed #${formatSeed(getDailySeed())} · Large`;
-      this.dom.btnPlayDaily.textContent = 'Play Daily';
+      this.dom.dailyStatusLabel.textContent = `Seed #${formatSeed(getDailySeed())} · Large${isHard ? ' · Hard' : ''}`;
+      this.dom.btnPlayDaily.textContent = isHard ? 'Play Hard Daily' : 'Play Daily';
     }
+  }
+
+  _syncLogicModeUI() {
+    const isHard = this.pendingHardMode;
+    this.dom.logicSwitcher.setAttribute('data-hard', String(isHard));
+    this.dom.btnLogicNormal.classList.toggle('is-active', !isHard);
+    this.dom.btnLogicNormal.setAttribute('aria-checked', String(!isHard));
+    this.dom.btnLogicHard.classList.toggle('is-active', isHard);
+    this.dom.btnLogicHard.setAttribute('aria-checked', String(isHard));
+
+    this.dom.diffGrid.classList.toggle('is-hard', isHard);
+    this.dom.btnStartSeed.classList.toggle('is-hard', isHard);
+    this.dom.btnPlayDaily.classList.toggle('is-hard', isHard);
+
+    this.dom.logicModeDesc.textContent = isHard
+      ? 'Multi-clue tandem deductions — fewer obvious clues, more ? cells, zero guessing.'
+      : 'Balanced classic flow — direct deductions with occasional shared-hex logic.';
+
+    this._syncDailyCardStatus();
+  }
+
+  _syncNewGameSheet() {
+    const todayDate = new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    this.dom.dailyDateLabel.textContent = todayDate;
 
     this.pendingDifficulty = this.puzzle ? this.puzzle.difficulty : (this.settings.lastDifficulty || 'varied');
+    this.pendingHardMode = this.puzzle ? Boolean(this.puzzle.hardMode) : Boolean(this.settings.hardMode);
+    this._syncLogicModeUI();
     this._syncDiffCards();
     this.dom.inputSeed.value = this.puzzle ? formatSeed(this.puzzle.seed) : formatSeed(generateRandomSeed());
 
@@ -395,11 +551,24 @@ class HexcellsApp {
   }
 
   /**
-   * Generates & mounts a deterministic verified zero-guess Hexcells Infinite puzzle.
+   * Generates & mounts a deterministic verified zero-guess Hexcells Infinite puzzle
+   * asynchronously via Web Worker so phone UI stays smooth even on Huge Hard boards.
    */
-  startNewPuzzle(seed, difficultyKey = 'varied', isDaily = false) {
+  async startNewPuzzle(seed, difficultyKey = 'varied', isDaily = false, hardMode = Boolean(this.settings.hardMode), onLoaded = null) {
     const cleanSeed = normalizeSeed(seed);
-    const puzzle = generatePuzzle(cleanSeed, difficultyKey);
+    const reqId = ++this._activeGenId;
+    this._setStageLoader(true, hardMode);
+
+    let puzzle;
+    try {
+      puzzle = await this._generatePuzzleAsync(cleanSeed, difficultyKey, hardMode);
+    } finally {
+      if (reqId === this._activeGenId) {
+        this._setStageLoader(false);
+      }
+    }
+
+    if (reqId !== this._activeGenId) return;
 
     this.puzzle = puzzle;
     this.isDaily = isDaily;
@@ -425,13 +594,31 @@ class HexcellsApp {
 
     this._mountAndDraw();
     this._persistActiveGame();
+
+    if (typeof onLoaded === 'function') {
+      onLoaded(puzzle);
+    }
   }
 
-  _restoreSavedGame(saved) {
-    const puzzle = generatePuzzle(saved.seed, saved.difficulty);
+  async _restoreSavedGame(saved) {
+    const reqId = ++this._activeGenId;
+    const hardMode = Boolean(saved.hardMode);
+    this._setStageLoader(true, hardMode);
+
+    let puzzle;
+    try {
+      puzzle = await this._generatePuzzleAsync(saved.seed, saved.difficulty, hardMode);
+    } finally {
+      if (reqId === this._activeGenId) {
+        this._setStageLoader(false);
+      }
+    }
+
+    if (reqId !== this._activeGenId) return;
     if (!Array.isArray(saved.cellState) || saved.cellState.length !== puzzle.cells.length) {
       throw new Error('Incompatible saved board');
     }
+
     this.puzzle = puzzle;
     this.isDaily = Boolean(saved.isDaily);
     this.cellState = Int8Array.from(saved.cellState);
@@ -475,6 +662,7 @@ class HexcellsApp {
   _renderHud() {
     const tierPreset = DIFFICULTY_PRESETS[this.puzzle.sizeTier || this.puzzle.difficulty] || DIFFICULTY_PRESETS.medium;
     this.dom.hudDiffBadge.textContent = this.isDaily ? 'Daily' : tierPreset.name;
+    this.dom.hudHardTag.classList.toggle('is-hidden', !this.puzzle.hardMode);
     this.dom.hudSeedNum.textContent = formatSeed(this.puzzle.seed);
 
     this.dom.hudMistakes.textContent = String(this.mistakes);
@@ -727,6 +915,7 @@ class HexcellsApp {
       value: move.value,
       sources: move.sources || [],
       tier: step.tier,
+      proof: move.proof || null,
     };
 
     // Automatically reveal supporting line/flower guides so the player sees the exact logic!
@@ -739,17 +928,32 @@ class HexcellsApp {
     this._renderBoard();
 
     const colorWord = move.value === CELL_BLUE ? 'Blue' : 'Black';
-    const srcLabels = (move.sources || [])
-      .map((s) => s.label)
-      .filter(Boolean)
-      .slice(0, 2);
+    const seen = new Set();
+    const srcLabels = [];
+    for (const s of move.sources || []) {
+      if (s && s.label && !seen.has(s.label)) {
+        seen.add(s.label);
+        srcLabels.push(s.label);
+        if (srcLabels.length >= 3) break;
+      }
+    }
 
-    const msg =
-      srcLabels.length > 0
-        ? `Check ${srcLabels.join(' + ')} → highlighted hex is ${colorWord}`
-        : `Highlighted hex can be deduced as ${colorWord}`;
+    let msg;
+    if (srcLabels.length === 0) {
+      msg = `Highlighted hex can be deduced as ${colorWord}`;
+    } else if (step.tier === 1) {
+      msg = `Check ${srcLabels[0]} → highlighted hex is ${colorWord}`;
+    } else if (step.tier === 2) {
+      msg = `Combine ${srcLabels.join(' + ')} → hex is ${colorWord}`;
+    } else if (move.proof === 'contradiction') {
+      msg = `What-if check (${srcLabels.join(' + ')}) → hex must be ${colorWord}`;
+    } else if (move.proof === 'consensus') {
+      msg = `Either branch (${srcLabels.join(' + ')}) forces hex ${colorWord}`;
+    } else {
+      msg = `Tandem lock (${srcLabels.join(' + ')}) → hex is ${colorWord}`;
+    }
 
-    this.showToast(msg, 4200);
+    this.showToast(msg, step.tier >= 2 ? 5200 : 4200);
   }
 
   /* ========================================================================
@@ -800,7 +1004,7 @@ class HexcellsApp {
     }
 
     if (this.isDaily) {
-      const key = getDailyDateKey();
+      const key = this.puzzle.hardMode ? `${getDailyDateKey()}:hard` : getDailyDateKey();
       const prev = this.stats.completedDailies[key];
       if (!prev || this.mistakes < prev.mistakes) {
         this.stats.completedDailies[key] = {
@@ -815,9 +1019,10 @@ class HexcellsApp {
 
     // Populate victory card and show after celebratory ripple finishes
     const preset = DIFFICULTY_PRESETS[tierKey] || DIFFICULTY_PRESETS.medium;
+    const hardSuffix = this.puzzle.hardMode ? ' Hard' : '';
     this.dom.victoryBadge.textContent = isPerfect ? 'Perfect Clear' : 'Solved';
     this.dom.victoryBadge.classList.toggle('has-mistakes', !isPerfect);
-    this.dom.victorySeedMeta.textContent = `${this.isDaily ? 'Daily' : preset.name} (${this.puzzle.cells.length} hexes) · #${formatSeed(this.puzzle.seed)}`;
+    this.dom.victorySeedMeta.textContent = `${this.isDaily ? 'Daily' : preset.name}${hardSuffix} (${this.puzzle.cells.length} hexes) · #${formatSeed(this.puzzle.seed)}`;
     this.dom.victoryTime.textContent = this._formatDuration(this.elapsedMs);
     this.dom.victoryMistakes.textContent = String(this.mistakes);
     this.dom.victoryStreak.textContent = String(this.stats.currentStreak);
@@ -834,6 +1039,7 @@ class HexcellsApp {
     saveActiveGame({
       seed: this.puzzle.seed,
       difficulty: this.puzzle.difficulty,
+      hardMode: Boolean(this.puzzle.hardMode),
       isDaily: this.isDaily,
       cellState: Array.from(this.cellState),
       dimmedCells: Array.from(this.dimmedCells),
@@ -859,17 +1065,21 @@ class HexcellsApp {
     url.search = '';
     url.searchParams.set('seed', formatSeed(this.puzzle.seed));
     url.searchParams.set('size', this.puzzle.difficulty);
+    if (this.puzzle.hardMode) {
+      url.searchParams.set('hard', '1');
+    }
     const shareUrl = url.toString();
+    const hardNote = this.puzzle.hardMode ? ' (Hard)' : '';
 
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(shareUrl);
-        this.showToast(`Copied seed #${formatSeed(this.puzzle.seed)} link`);
+        this.showToast(`Copied seed #${formatSeed(this.puzzle.seed)}${hardNote} link`);
         return;
       }
     } catch (_) {}
 
-    this.showToast(`Seed #${formatSeed(this.puzzle.seed)} (${this.puzzle.difficulty})`);
+    this.showToast(`Seed #${formatSeed(this.puzzle.seed)} (${this.puzzle.difficulty}${this.puzzle.hardMode ? ' · Hard' : ''})`);
   }
 
   /* ========================================================================

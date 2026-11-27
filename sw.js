@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hexcells-mobile-v2';
+const CACHE_NAME = 'hexcells-mobile-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const ASSETS = [
   './js/rules.js',
   './js/solver.js',
   './js/generator.js',
+  './js/worker.js',
   './js/audio.js',
   './js/storage.js',
   './js/renderer.js',

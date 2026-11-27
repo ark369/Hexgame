@@ -1,12 +1,16 @@
 /**
- * 3-Tier Pure-Logic Hexcells Infinite Solver & Hint Engine.
+ * 3-Tier Pure-Logic Hexcells Infinite Solver, Instrumentation & Hint Engine.
  *
  * Guarantees zero-guessing solvability using strictly visible clues:
  * - Tier 1: Single-constraint exact deductions (plain counts, 6-ring {n}/-n-, gap-ignored line {n}/-n-, global remaining)
- * - Tier 2: Pairwise overlap / subset deductions & {n}/-n- coupled pair filtering (accelerated via cell->constraint index)
- * - Tier 3: Connected-component exact constraint search & 1-step refutation / bifurcation consensus
+ * - Tier 2: Pairwise tandem deductions (overlapping subsets, shared hexes, {n}/-n- coupled pairs, global remaining)
+ * - Tier 3: Multi-clue tandem deductions (3–6 interacting clues):
+ *     * 3A: Connected-component exact backtracking (for isolated components or endgame <= 16 unknowns)
+ *     * 3B: Local hub-cluster exact search (finds 3–5 clue flower/line/ring tandem locks even on 150-cell boards!)
+ *     * 3C: 1-step "what-if" refutation & bifurcation consensus across already-visible clues
  *
- * Never peeks at hidden cells' clues until they have been logically deduced and revealed.
+ * Also instruments per-clue Tier 1 giveaway counts (`tier1ClueHits`) and multi-clue bottleneck counts
+ * so Hard Mode can surgically eliminate autopilot clues and craft true multi-clue puzzles.
  */
 
 import {
@@ -100,7 +104,7 @@ export function buildActiveConstraints(puzzle, state) {
     }
   }
 
-  // 3. Global REMAINING blue cell counter (only allocate once if cached on puzzle)
+  // 3. Global REMAINING blue cell counter
   if (!puzzle._allIndices || puzzle._allIndices.length !== cells.length) {
     puzzle._allIndices = Array.from({ length: cells.length }, (_, idx) => idx);
   }
@@ -389,8 +393,7 @@ function subsetBoundsForStructuredConstraint(c, subsetSet, state) {
 }
 
 /**
- * Tier 2: Pairwise overlap / subset deductions + coupled structured-pair filtering.
- * Uses a cell -> local-constraint inverted index so only genuinely overlapping pairs are checked.
+ * Tier 2: Pairwise tandem deductions (2 overlapping constraints working together).
  */
 function runTier2(constraints, state) {
   const moveMap = new Map();
@@ -582,7 +585,7 @@ function runTier2(constraints, state) {
     return true;
   };
 
-  // 1. Check only pairs of local constraints that actually share >= 1 unknown cell
+  // 1. Overlapping local constraint pairs
   const numLocal = localInfo.length;
   const seenPair = new Uint32Array(numLocal);
   let stamp = 0;
@@ -603,14 +606,11 @@ function runTier2(constraints, state) {
     }
   }
 
-  // 2. Check Global REMAINING paired against local constraints (O(L), fast & exact!)
+  // 2. Global REMAINING paired against local constraints
   if (globalInfo) {
     const G = globalInfo;
     for (let i = 0; i < numLocal; i++) {
       const A = localInfo[i];
-      // Since A.unk is a subset of G.unk:
-      //   outsideCount = G.unk.length - A.unk.length
-      //   outsideBlues = G.rem - A.rem
       const outsideCount = G.unk.length - A.unk.length;
       if (outsideCount <= 0) continue;
       const outsideRem = G.rem - A.rem;
@@ -664,9 +664,106 @@ function propagateFixedConstraints(constraints, state) {
 }
 
 /**
- * Tier 3A: Connected-component exact backtracking search (bounded) with global remaining bounds.
+ * Exact bounded backtracking over a cluster of variables + constraints (100% sound for any subset of constraints!).
  */
-function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, maxNodes = 3500) {
+function solveExactSubset(compVars, compCons, state, totalUnk, remGlobal, useExactGlobal, maxNodes) {
+  const kVars = compVars.length;
+  if (kVars === 0) return [];
+
+  const varConsList = compVars.map((v) => compCons.filter((c) => c.cells.includes(v)));
+  const order = compVars
+    .map((v, i) => ({ v, deg: varConsList[i].length }))
+    .sort((a, b) => b.deg - a.deg)
+    .map((o) => o.v);
+
+  const orderedCons = order.map((v) => compCons.filter((c) => c.cells.includes(v)));
+
+  const outsideUnk = totalUnk - kVars;
+  const minCompBlue = useExactGlobal ? remGlobal : Math.max(0, remGlobal - outsideUnk);
+  const maxCompBlue = useExactGlobal ? remGlobal : Math.min(kVars, remGlobal);
+
+  const seenBlue = new Uint8Array(kVars);
+  const seenBlack = new Uint8Array(kVars);
+  let nodes = 0;
+  let aborted = false;
+  let solCount = 0;
+
+  const work = state.slice();
+
+  const dfs = (depth, bluesSoFar) => {
+    if (aborted) return;
+    nodes++;
+    if (nodes > maxNodes) {
+      aborted = true;
+      return;
+    }
+
+    const left = kVars - depth;
+    if (bluesSoFar > maxCompBlue || bluesSoFar + left < minCompBlue) return;
+
+    if (depth === kVars) {
+      solCount++;
+      for (let i = 0; i < kVars; i++) {
+        if (work[order[i]] === CELL_BLUE) seenBlue[i] = 1;
+        else seenBlack[i] = 1;
+      }
+      return;
+    }
+
+    const v = order[depth];
+    const checkCons = orderedCons[depth];
+
+    work[v] = CELL_BLACK;
+    let ok = true;
+    for (let i = 0; i < checkCons.length; i++) {
+      if (!isConstraintSatisfiable(checkCons[i], work)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) dfs(depth + 1, bluesSoFar);
+
+    work[v] = CELL_BLUE;
+    ok = true;
+    for (let i = 0; i < checkCons.length; i++) {
+      if (!isConstraintSatisfiable(checkCons[i], work)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) dfs(depth + 1, bluesSoFar + 1);
+
+    work[v] = CELL_UNKNOWN;
+  };
+
+  dfs(0, 0);
+
+  const moves = [];
+  if (!aborted && solCount > 0) {
+    for (let i = 0; i < kVars; i++) {
+      if (seenBlue[i] && !seenBlack[i]) {
+        moves.push({ index: order[i], value: CELL_BLUE, sources: compCons.slice(0, 3), tier: 3, proof: 'cluster' });
+      } else if (!seenBlue[i] && seenBlack[i]) {
+        moves.push({ index: order[i], value: CELL_BLACK, sources: compCons.slice(0, 3), tier: 3, proof: 'cluster' });
+      }
+    }
+  }
+  return moves;
+}
+
+/**
+ * Tier 3A & 3B: Connected-component exact search + Local Hub-Cluster exact search!
+ * Finds 3–5 clue tandem deductions (e.g. flower + 2 lines + 2 black cells) even on 150-cell boards!
+ */
+function runTier3ComponentsAndClusters(
+  constraints,
+  state,
+  totalBlue,
+  maxCompVars = 15,
+  maxNodes = 2500,
+  maxHubClusters = 16,
+  maxLocalVars = 13
+) {
   const localConstraints = constraints.filter((c) => c.kind !== 'global');
   let totalUnk = 0;
   let totalKnownBlue = 0;
@@ -685,7 +782,7 @@ function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, max
       if (state[c.cells[k]] === CELL_UNKNOWN) unk.push(c.cells[k]);
     }
     if (unk.length === 0) continue;
-    const entry = { c, unk };
+    const entry = { c, unk, unkSet: new Set(unk) };
     const idx = activeLocal.length;
     activeLocal.push(entry);
     for (let k = 0; k < unk.length; k++) {
@@ -695,96 +792,8 @@ function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, max
     }
   }
 
+  // 3A. Connected components of local constraints
   const visitedCons = new Uint8Array(activeLocal.length);
-  const moves = [];
-
-  const solveComponent = (compVars, compCons, useExactGlobal) => {
-    const kVars = compVars.length;
-    if (kVars === 0 || kVars > maxCompVars) return;
-
-    const varConsList = compVars.map((v) =>
-      compCons.filter((c) => c.cells.includes(v))
-    );
-    const order = compVars
-      .map((v, i) => ({ v, deg: varConsList[i].length }))
-      .sort((a, b) => b.deg - a.deg)
-      .map((o) => o.v);
-
-    const orderedCons = order.map((v) =>
-      compCons.filter((c) => c.cells.includes(v))
-    );
-
-    const outsideUnk = totalUnk - kVars;
-    const minCompBlue = useExactGlobal ? remGlobal : Math.max(0, remGlobal - outsideUnk);
-    const maxCompBlue = useExactGlobal ? remGlobal : Math.min(kVars, remGlobal);
-
-    const seenBlue = new Uint8Array(kVars);
-    const seenBlack = new Uint8Array(kVars);
-    let nodes = 0;
-    let aborted = false;
-    let solCount = 0;
-
-    const work = state.slice();
-
-    const dfs = (depth, bluesSoFar) => {
-      if (aborted) return;
-      nodes++;
-      if (nodes > maxNodes) {
-        aborted = true;
-        return;
-      }
-
-      const left = kVars - depth;
-      if (bluesSoFar > maxCompBlue || bluesSoFar + left < minCompBlue) return;
-
-      if (depth === kVars) {
-        solCount++;
-        for (let i = 0; i < kVars; i++) {
-          if (work[order[i]] === CELL_BLUE) seenBlue[i] = 1;
-          else seenBlack[i] = 1;
-        }
-        return;
-      }
-
-      const v = order[depth];
-      const checkCons = orderedCons[depth];
-
-      work[v] = CELL_BLACK;
-      let ok = true;
-      for (let i = 0; i < checkCons.length; i++) {
-        if (!isConstraintSatisfiable(checkCons[i], work)) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) dfs(depth + 1, bluesSoFar);
-
-      work[v] = CELL_BLUE;
-      ok = true;
-      for (let i = 0; i < checkCons.length; i++) {
-        if (!isConstraintSatisfiable(checkCons[i], work)) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) dfs(depth + 1, bluesSoFar + 1);
-
-      work[v] = CELL_UNKNOWN;
-    };
-
-    dfs(0, 0);
-
-    if (!aborted && solCount > 0) {
-      for (let i = 0; i < kVars; i++) {
-        if (seenBlue[i] && !seenBlack[i]) {
-          moves.push({ index: order[i], value: CELL_BLUE, sources: compCons.slice(0, 3), tier: 3 });
-        } else if (!seenBlue[i] && seenBlack[i]) {
-          moves.push({ index: order[i], value: CELL_BLACK, sources: compCons.slice(0, 3), tier: 3 });
-        }
-      }
-    }
-  };
-
   for (let start = 0; start < activeLocal.length; start++) {
     if (visitedCons[start]) continue;
     const queue = [start];
@@ -813,27 +822,91 @@ function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, max
 
     if (compCons.length >= 2 && compVarSet.size <= maxCompVars) {
       const compVars = Array.from(compVarSet);
-      solveComponent(compVars, compCons, compVars.length === totalUnk);
-      if (moves.length > 0) return moves;
+      const found = solveExactSubset(compVars, compCons, state, totalUnk, remGlobal, compVars.length === totalUnk, maxNodes);
+      if (found.length > 0) return found;
     }
   }
 
+  // Endgame global check when entire board has <= maxCompVars unknowns
   if (totalUnk > 0 && totalUnk <= maxCompVars) {
     const allUnk = [];
     for (let i = 0; i < state.length; i++) {
       if (state[i] === CELL_UNKNOWN) allUnk.push(i);
     }
-    const allCons = activeLocal.map((e) => e.c);
-    solveComponent(allUnk, allCons, true);
+    const found = solveExactSubset(allUnk, activeLocal.map((e) => e.c), state, totalUnk, remGlobal, true, maxNodes);
+    if (found.length > 0) return found;
   }
 
-  return moves;
+  // 3B. Local Hub-Cluster Exact Search (for large components on big boards!)
+  if (maxHubClusters <= 0) return [];
+  const seenClusterKeys = new Set();
+  const maxLocalNodes = Math.min(1200, maxNodes);
+
+  const hubIndices = activeLocal
+    .map((e, i) => ({
+      i,
+      pri: (e.c.kind === 'flower' ? 30 : e.c.mode !== CLUE_PLAIN ? 20 : 10) - e.unk.length,
+    }))
+    .sort((a, b) => b.pri - a.pri)
+    .slice(0, maxHubClusters)
+    .map((o) => o.i);
+
+  for (let hi = 0; hi < hubIndices.length; hi++) {
+    const hubIdx = hubIndices[hi];
+    const hub = activeLocal[hubIdx];
+    if (hub.unk.length > maxLocalVars) continue;
+
+    // Find all neighboring constraints overlapping hub, scored by overlap ratio
+    const overlapCounts = new Map();
+    for (let k = 0; k < hub.unk.length; k++) {
+      const sharing = varToCons.get(hub.unk[k]) || [];
+      for (let m = 0; m < sharing.length; m++) {
+        const otherIdx = sharing[m];
+        if (otherIdx === hubIdx) continue;
+        overlapCounts.set(otherIdx, (overlapCounts.get(otherIdx) || 0) + 1);
+      }
+    }
+
+    const neighbors = Array.from(overlapCounts.entries())
+      .map(([idx, ov]) => ({
+        idx,
+        ov,
+        added: activeLocal[idx].unk.length - ov,
+      }))
+      .sort((a, b) => a.added - b.added || b.ov - a.ov);
+
+    const clusterCons = [hub.c];
+    const clusterVars = new Set(hub.unk);
+
+    for (let ni = 0; ni < neighbors.length && clusterCons.length < 5; ni++) {
+      const nb = activeLocal[neighbors[ni].idx];
+      let newCount = 0;
+      for (let k = 0; k < nb.unk.length; k++) {
+        if (!clusterVars.has(nb.unk[k])) newCount++;
+      }
+      if (clusterVars.size + newCount <= maxLocalVars) {
+        clusterCons.push(nb.c);
+        for (let k = 0; k < nb.unk.length; k++) clusterVars.add(nb.unk[k]);
+      }
+    }
+
+    if (clusterCons.length < 3) continue;
+    const varArr = Array.from(clusterVars).sort((a, b) => a - b);
+    const key = varArr.join(',');
+    if (seenClusterKeys.has(key)) continue;
+    seenClusterKeys.add(key);
+
+    const found = solveExactSubset(varArr, clusterCons, state, totalUnk, remGlobal, varArr.length === totalUnk, maxLocalNodes);
+    if (found.length > 0) return found;
+  }
+
+  return [];
 }
 
 /**
- * Tier 3B: 1-Step Refutation & Bifurcation Consensus.
+ * Tier 3C: 1-Step "What-If" Refutation & Bifurcation Consensus.
  */
-function runTier3Refutation(constraints, state, maxCandidates = 20) {
+function runTier3Refutation(constraints, state, maxCandidates = 24) {
   const deg = new Map();
   for (let ci = 0; ci < constraints.length; ci++) {
     const c = constraints[ci];
@@ -928,11 +1001,18 @@ export function findNextLogicalStep(puzzle, state, maxTier = 3, options = {}) {
 
   if (maxTier < 3) return { contradiction: false, tier: 0, moves: [] };
 
-  // Try cheap small-component exact search first, then refutation
-  const t3c = runTier3Components(constraints, state, puzzle.totalBlue, 14, options.maxCompNodes ?? 2500);
+  const t3c = runTier3ComponentsAndClusters(
+    constraints,
+    state,
+    puzzle.totalBlue,
+    options.maxCompVars ?? 15,
+    options.maxCompNodes ?? 2500,
+    options.maxHubClusters ?? 16,
+    options.maxLocalVars ?? 13
+  );
   if (t3c.length > 0) return { contradiction: false, tier: 3, moves: t3c };
 
-  const t3r = runTier3Refutation(constraints, state, options.maxRefuteCandidates ?? 20);
+  const t3r = runTier3Refutation(constraints, state, options.maxRefuteCandidates ?? 24);
   if (t3r.contradiction) return { contradiction: true, tier: 3, moves: [] };
   if (t3r.moves.length > 0) return { contradiction: false, tier: 3, moves: t3r.moves };
 
@@ -941,9 +1021,11 @@ export function findNextLogicalStep(puzzle, state, maxTier = 3, options = {}) {
 
 /**
  * Simulates a complete human pure-logic solve of `puzzle` from its initial revealed cells.
+ * Tracks detailed multi-clue bottleneck counts & per-clue Tier 1 hit counts for Hard Mode sculpting.
  */
 export function solvePuzzle(puzzle, options = {}) {
   const maxTier = options.maxTier ?? 3;
+  const trackHits = Boolean(options.trackHits);
   const n = puzzle.cells.length;
   const state = new Int8Array(n);
   state.fill(CELL_UNKNOWN);
@@ -955,8 +1037,12 @@ export function solvePuzzle(puzzle, options = {}) {
 
   let unknowns = n - puzzle.initialRevealed.length;
   let maxTierUsed = 1;
-  const tierCounts = { 1: 0, 2: 0, 3: 0 };
+  const tierCounts = { 1: 0, 2: 0, 3: 0 }; // number of distinct waves at each tier
+  const tierCells = { 1: 0, 2: 0, 3: 0 };  // number of cells unlocked at each tier
+  const tier1ClueHits = trackHits ? new Map() : null;
   let usedGlobalRemaining = false;
+  let firstBottleneckDepth = -1;
+  let totalUnlocked = 0;
 
   while (unknowns > 0) {
     const step = findNextLogicalStep(puzzle, state, maxTier, options);
@@ -968,13 +1054,19 @@ export function solvePuzzle(puzzle, options = {}) {
         remainingUnknown: unknowns,
         maxTier: maxTierUsed,
         tierCounts,
+        tierCells,
+        tier1ClueHits,
         usedGlobalRemaining,
+        firstBottleneckDepth,
       };
     }
     if (step.moves.length === 0) break;
 
     if (step.tier > maxTierUsed) maxTierUsed = step.tier;
     tierCounts[step.tier]++;
+    if (step.tier >= 2 && firstBottleneckDepth === -1) {
+      firstBottleneckDepth = totalUnlocked;
+    }
 
     let applied = 0;
     for (let i = 0; i < step.moves.length; i++) {
@@ -988,8 +1080,16 @@ export function solvePuzzle(puzzle, options = {}) {
         state[m.index] = m.value;
         unknowns--;
         applied++;
+        totalUnlocked++;
+        tierCells[step.tier]++;
         if (m.sources && m.sources.some((s) => s.kind === 'global')) {
           usedGlobalRemaining = true;
+        }
+        if (trackHits && step.tier === 1 && m.sources) {
+          for (let si = 0; si < m.sources.length; si++) {
+            const id = m.sources[si].id;
+            tier1ClueHits.set(id, (tier1ClueHits.get(id) || 0) + 1);
+          }
         }
       }
     }
@@ -1018,7 +1118,10 @@ export function solvePuzzle(puzzle, options = {}) {
     remainingUnknown: unknowns,
     maxTier: maxTierUsed,
     tierCounts,
+    tierCells,
+    tier1ClueHits,
     usedGlobalRemaining,
+    firstBottleneckDepth,
     stuckFrontier,
   };
 }

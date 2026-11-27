@@ -1,10 +1,11 @@
 /**
- * Diverse, Scale-Varied Seeded Hexcells Infinite Puzzle Generator.
+ * Diverse, Scale-Varied Seeded Hexcells Infinite Puzzle Generator
+ * with Dedicated Multi-Clue Tandem HARD MODE.
  *
- * Generates verified zero-guess boards across a wide spectrum of sizes (22 to 150+ hexes)
- * and 12 distinct geometric & multi-island topologies:
- *   grandHex, tallSpire, broadHex, diamond, courtyard, twinIslands,
- *   tripleArchipelago, hourglass, starburst, lattice, diagonalBand, organicWild.
+ * Normal Mode: Smooth, classic Hexcells flow with balanced single-clue and shared-hex deductions.
+ * Hard Mode:   Anti-autopilot "Tier-1-Killer" sculptor that eliminates trivial single-clue giveaways
+ *              (avoiding 0 openers, pruning autopilot lines/clues into "?" mystery cells) so boards
+ *              repeatedly require combining 2, 3, or 4+ clues in tandem — while remaining 100% zero-guess!
  */
 
 import { createRng, randInt, pick, shuffle, mixSeed } from './rng.js';
@@ -39,7 +40,7 @@ export const DIFFICULTY_PRESETS = {
   small: {
     key: 'small',
     name: 'Compact',
-    subtitle: 'Easy · Quick Break',
+    subtitle: 'Quick Break',
     targetMinCells: 22,
     targetMaxCells: 36,
     minCols: 5,
@@ -59,7 +60,7 @@ export const DIFFICULTY_PRESETS = {
   medium: {
     key: 'medium',
     name: 'Classic',
-    subtitle: 'Medium · Varied Shapes',
+    subtitle: 'Varied Shapes',
     targetMinCells: 40,
     targetMaxCells: 66,
     minCols: 7,
@@ -79,7 +80,7 @@ export const DIFFICULTY_PRESETS = {
   large: {
     key: 'large',
     name: 'Large',
-    subtitle: 'Hard · Full Infinite',
+    subtitle: 'Full Infinite',
     targetMinCells: 70,
     targetMaxCells: 106,
     minCols: 9,
@@ -99,7 +100,7 @@ export const DIFFICULTY_PRESETS = {
   xl: {
     key: 'xl',
     name: 'Huge',
-    subtitle: 'Master · Epic Boards',
+    subtitle: 'Epic Scale',
     targetMinCells: 110,
     targetMaxCells: 152,
     minCols: 11,
@@ -130,9 +131,6 @@ function rotate180(q, r) {
   return { q: -q, r: -r };
 }
 
-/**
- * Returns connected components as arrays of coordinates.
- */
 function getComponents(coords) {
   if (coords.length === 0) return [];
   const set = new Set(coords.map((c) => coordKey(c.q, c.r)));
@@ -168,13 +166,10 @@ function getComponents(coords) {
 function generateBoardShape(rng, preset) {
   const targetCount = randInt(rng, preset.targetMinCells, preset.targetMaxCells);
 
-  // Pick a random column span within preset's [minCols, maxCols] so width truly varies!
   const allowedCols = [];
   for (let c = preset.minCols; c <= preset.maxCols; c += 2) allowedCols.push(c);
   const chosenCols = pick(rng, allowedCols);
   const halfCols = Math.floor(chosenCols / 2);
-
-  // Compute approximate vertical half-span needed to reach targetCount comfortably
   const approxHeight = Math.max(2.6, (targetCount / chosenCols) * 0.72);
 
   const templates =
@@ -202,11 +197,9 @@ function generateBoardShape(rng, preset) {
     template === 'twinIslands' || template === 'tripleArchipelago' || template === 'courtyard';
 
   if (template === 'organicWild') {
-    // Organic flood-growth with mirror or 180-deg rotational symmetry (or free asymmetric growth!)
     const symMode = pick(rng, ['lr', 'rot180', 'asym']);
     const startPoints = [{ q: 0, r: 0 }];
     if (rng() < 0.45 && targetCount >= 50) {
-      // Seed 2 symmetric lobes for dramatic bays & bridges
       const offsetY = randInt(rng, 2, Math.max(2, Math.round(approxHeight * 0.65)));
       startPoints.push({ q: 0, r: -offsetY }, { q: 0, r: offsetY });
     }
@@ -236,7 +229,6 @@ function generateBoardShape(rng, preset) {
       }
     }
   } else {
-    // Parametric geometric templates spanning full range from tall spires to sprawling hexagons & archipelagos
     const maxScanQ = halfCols + (template === 'broadHex' ? 1 : 0);
     const maxScanR = Math.ceil(approxHeight + maxScanQ + 5);
     const yHalf =
@@ -245,6 +237,8 @@ function generateBoardShape(rng, preset) {
         : template === 'broadHex'
         ? approxHeight * 0.85
         : approxHeight * 1.02;
+
+    const splitVertical = rng() < 0.65 || halfCols <= 2;
 
     for (let q = -maxScanQ; q <= maxScanQ; q++) {
       for (let r = -maxScanR; r <= maxScanR; r++) {
@@ -270,8 +264,6 @@ function generateBoardShape(rng, preset) {
           const innerIsland = targetCount >= 95 && dist === 0;
           include = (outer && dist > holeR) || innerIsland;
         } else if (template === 'twinIslands') {
-          // Two clean detached clusters (either top/bottom split or left/right split!)
-          const splitVertical = rng() < 0.65 || halfCols <= 2;
           if (splitVertical) {
             const inOuter = absQ <= halfCols && absY <= yHalf + 1.1 - absQ * 0.32;
             const inChannel = absY <= 0.55;
@@ -281,7 +273,6 @@ function generateBoardShape(rng, preset) {
             include = inOuter && q !== 0;
           }
         } else if (template === 'tripleArchipelago') {
-          // Three bold separated clusters arranged in a balanced triangle!
           const spread = targetCount >= 100 ? 3.2 : 2.5;
           const lobeR = targetCount >= 100 ? 2.55 : 2.15;
           const centers = [
@@ -302,21 +293,13 @@ function generateBoardShape(rng, preset) {
           include = absQ <= waist && absY <= yHalf + 0.8 - absQ * 0.25;
         } else if (template === 'starburst') {
           const rad = Math.max(halfCols, Math.round(Math.sqrt(targetCount / 2.2)));
-          const onAxis =
-            Math.abs(q) <= 1 ||
-            Math.abs(r) <= 1 ||
-            Math.abs(q + r) <= 1;
+          const onAxis = Math.abs(q) <= 1 || Math.abs(r) <= 1 || Math.abs(q + r) <= 1;
           include = (dist <= Math.max(2, rad - 1) || (dist <= rad + 1 && onAxis)) && absQ <= maxScanQ && absY <= yHalf + 1.4;
         } else if (template === 'lattice') {
           const outer = absQ <= maxScanQ && absY <= yHalf + 0.9 - absQ * 0.3;
-          // Carve regular spaced honeycomb perforations
-          const isPerforation =
-            dist >= 1 &&
-            ((q + 100) % 3 === 0) &&
-            ((r + 100) % 2 === 0);
+          const isPerforation = dist >= 1 && ((q + 100) % 3 === 0) && ((r + 100) % 2 === 0);
           include = outer && !isPerforation;
         } else if (template === 'diagonalBand') {
-          // Sweeping diagonal ribbon (180-deg symmetric!)
           const bandWidth = Math.max(2.1, approxHeight * 0.58);
           const diagPos = r + q * 0.22;
           include = absQ <= maxScanQ && Math.abs(diagPos) <= bandWidth;
@@ -327,7 +310,6 @@ function generateBoardShape(rng, preset) {
     }
   }
 
-  // Fallback safeguard if a template came out too small: grow outward symmetrically
   let growGuard = 0;
   while (coordMap.size < preset.targetMinCells && growGuard < 400) {
     growGuard++;
@@ -346,7 +328,6 @@ function generateBoardShape(rng, preset) {
     if (Math.abs(m.q) <= halfCols + 1) addCoord(m.q, m.r);
   }
 
-  // Carve additional interior gaps/courtyards on dense shapes for exciting Hexcells gap play
   const useFourWaySym = rng() < 0.4 && template !== 'diagonalBand' && template !== 'organicWild';
   const maxAllowedComps = allowMultiIsland ? 3 : 1;
   const interiorHoles =
@@ -391,7 +372,6 @@ function generateBoardShape(rng, preset) {
     }
   }
 
-  // Trim perimeter cells down cleanly to targetCount
   let trimGuard = 0;
   while (coordMap.size > targetCount && trimGuard < 260) {
     trimGuard++;
@@ -434,7 +414,6 @@ function generateBoardShape(rng, preset) {
     }
   }
 
-  // Drop any tiny stray 1-3 cell fragments if somehow left over
   const finalComps = getComponents(Array.from(coordMap.values()));
   if (finalComps.length > 1) {
     for (const comp of finalComps) {
@@ -454,10 +433,7 @@ function generateBoardShape(rng, preset) {
   return { cells, template };
 }
 
-/**
- * Generates a realistic Hexcells blue/black assignment with natural runs & breaks.
- */
-function generateSolution(rng, cells, coordToIdx, preset) {
+function generateSolution(rng, cells, coordToIdx, preset, hardMode) {
   const n = cells.length;
   const targetDensity =
     preset.blueDensityMin + rng() * (preset.blueDensityMax - preset.blueDensityMin);
@@ -469,6 +445,8 @@ function generateSolution(rng, cells, coordToIdx, preset) {
   const scores = new Float64Array(n);
   for (let i = 0; i < n; i++) scores[i] = rng();
 
+  // In Hard Mode, slightly less clustering creates fewer 0/6 pockets and richer overlapping 2s/3s!
+  const smoothWeight = hardMode ? 0.16 : 0.32;
   const blended = new Float64Array(n);
   for (let i = 0; i < n; i++) {
     let sum = 0;
@@ -481,7 +459,7 @@ function generateSolution(rng, cells, coordToIdx, preset) {
       }
     }
     const avg = cnt > 0 ? sum / cnt : 0.5;
-    blended[i] = scores[i] * 0.68 + avg * 0.32;
+    blended[i] = scores[i] * (1 - smoothWeight) + avg * smoothWeight;
   }
 
   const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => blended[b] - blended[a]);
@@ -492,9 +470,6 @@ function generateSolution(rng, cells, coordToIdx, preset) {
   return { solution: sol, totalBlue: targetBlues };
 }
 
-/**
- * Extracts all candidate non-overlapping outer-edge column/diagonal lines on the board.
- */
 function buildCandidateLines(cells, solution) {
   const candidates = [];
   const cellPixels = cells.map((c) => axialToPixel(c.q, c.r, 1));
@@ -581,9 +556,9 @@ function headerConflicts(cand, activeLines) {
 }
 
 /**
- * Generates a single candidate puzzle for (subSeed, preset) and guarantees 100% logic solvability.
+ * Generates a single candidate puzzle for (subSeed, preset, hardMode) and verifies 100% logic solvability.
  */
-function generateCandidatePuzzle(subSeed, preset) {
+function generateCandidatePuzzle(subSeed, preset, hardMode) {
   const rng = createRng(subSeed);
   const { cells: rawCoords, template } = generateBoardShape(rng, preset);
   const n = rawCoords.length;
@@ -593,7 +568,7 @@ function generateCandidatePuzzle(subSeed, preset) {
     coordToIdx.set(coordKey(rawCoords[i].q, rawCoords[i].r), i);
   }
 
-  const { solution, totalBlue } = generateSolution(rng, rawCoords, coordToIdx, preset);
+  const { solution, totalBlue } = generateSolution(rng, rawCoords, coordToIdx, preset, hardMode);
 
   const cells = rawCoords.map((c, idx) => {
     const ringSlots = [-1, -1, -1, -1, -1, -1];
@@ -634,7 +609,8 @@ function generateCandidatePuzzle(subSeed, preset) {
   for (let i = 0; i < n; i++) {
     if (solution[i] === CELL_BLACK) {
       const ev = cells[i].blackEval;
-      const mode = ev.canUseModifier && rng() < 0.56 ? ev.naturalMode : CLUE_PLAIN;
+      const modeProb = hardMode ? 0.65 : 0.56;
+      const mode = ev.canUseModifier && rng() < modeProb ? ev.naturalMode : CLUE_PLAIN;
       cells[i].clue = { count: ev.count, mode };
     }
   }
@@ -642,6 +618,14 @@ function generateCandidatePuzzle(subSeed, preset) {
   // 2. Select initial candidate line clues
   const allCandidateLines = buildCandidateLines(cells, solution);
   const shuffledLines = shuffle(rng, allCandidateLines).sort((a, b) => {
+    if (hardMode) {
+      // Hard Mode: STRONGLY prefer non-trivial intermediate-count lines over autopilot 0/full lines!
+      const trivialA = a.count === 0 || a.count === a.cells.length ? -10 : 0;
+      const trivialB = b.count === 0 || b.count === b.cells.length ? -10 : 0;
+      const sa = trivialA + (a.cells.length >= 4 ? 3 : 0) + (a.canUseModifier ? 2 : 0);
+      const sb = trivialB + (b.cells.length >= 4 ? 3 : 0) + (b.canUseModifier ? 2 : 0);
+      return sb - sa;
+    }
     const sa = (a.cells.length >= 3 ? 2 : 0) + (a.canUseModifier ? 1 : 0);
     const sb = (b.cells.length >= 3 ? 2 : 0) + (b.canUseModifier ? 1 : 0);
     return sb - sa;
@@ -649,11 +633,16 @@ function generateCandidatePuzzle(subSeed, preset) {
 
   const activeLines = [];
   const unusedLines = [];
-  const initialLineQuota = Math.min(shuffledLines.length, preset.targetLinesMax + 5);
+  const initialLineQuota = Math.min(shuffledLines.length, preset.targetLinesMax + (hardMode ? 8 : 5));
 
   for (const cand of shuffledLines) {
     if (activeLines.length < initialLineQuota && !headerConflicts(cand, activeLines)) {
-      cand.mode = cand.canUseModifier && rng() < 0.60 ? cand.naturalMode : CLUE_PLAIN;
+      if (hardMode && (cand.count === 0 || cand.count === cand.cells.length)) {
+        // Hold trivial 0/full lines in reserve in Hard Mode unless truly needed
+        unusedLines.push(cand);
+        continue;
+      }
+      cand.mode = cand.canUseModifier && rng() < (hardMode ? 0.68 : 0.60) ? cand.naturalMode : CLUE_PLAIN;
       activeLines.push(cand);
     } else {
       unusedLines.push(cand);
@@ -668,8 +657,9 @@ function generateCandidatePuzzle(subSeed, preset) {
       .map((c) => c.index)
   );
   const activeFlowerIndices = [];
+  const flowerCap = hardMode ? preset.targetFlowersMax + 6 : preset.targetFlowersMax + 3;
   for (const bi of blueIndices) {
-    if (activeFlowerIndices.length >= preset.targetFlowersMax + 3) break;
+    if (activeFlowerIndices.length >= flowerCap) break;
     const tooClose = activeFlowerIndices.some(
       (other) => hexDistance(cells[bi].q, cells[bi].r, cells[other].q, cells[other].r) < 2
     );
@@ -679,7 +669,7 @@ function generateCandidatePuzzle(subSeed, preset) {
     }
   }
 
-  // 4. Pick initial revealed black cells (scale gently with board size, spread across islands!)
+  // 4. Pick initial revealed cells
   const blackIndices = cells
     .filter((c) => solution[c.index] === CELL_BLACK)
     .map((c) => c.index);
@@ -687,16 +677,24 @@ function generateCandidatePuzzle(subSeed, preset) {
   const scoredOpeners = shuffle(rng, blackIndices).sort((a, b) => {
     const ea = cells[a].blackEval;
     const eb = cells[b].blackEval;
+    if (hardMode) {
+      // Hard Mode: AVOID 0 / full-blue freebie openers! Pick mid-count / structured clues!
+      const isTrivA = ea.count === 0 || ea.count === ea.existCount;
+      const isTrivB = eb.count === 0 || eb.count === eb.existCount;
+      const sA = (isTrivA ? -5 : 4) + (ea.canUseModifier ? 2 : 0) + (ea.existCount >= 5 ? 1 : 0);
+      const sB = (isTrivB ? -5 : 4) + (eb.canUseModifier ? 2 : 0) + (eb.existCount >= 5 ? 1 : 0);
+      return sB - sA;
+    }
     const goodA = ea.count === 0 || ea.count === ea.existCount ? 3 : ea.canUseModifier ? 2 : 1;
     const goodB = eb.count === 0 || eb.count === eb.existCount ? 3 : eb.canUseModifier ? 2 : 1;
     return goodB - goodA;
   });
 
   const initialRevealed = [];
-  const startRevealCount = Math.min(
-    scoredOpeners.length,
-    Math.max(preset.minInitialRevealed + 1, Math.round(n / 28))
-  );
+  const startRevealCount = hardMode
+    ? Math.min(scoredOpeners.length, Math.max(1, Math.round(n / 45)))
+    : Math.min(scoredOpeners.length, Math.max(preset.minInitialRevealed + 1, Math.round(n / 28)));
+
   for (let i = 0; i < scoredOpeners.length && initialRevealed.length < startRevealCount; i++) {
     const cand = scoredOpeners[i];
     if (
@@ -712,9 +710,12 @@ function generateCandidatePuzzle(subSeed, preset) {
     initialRevealed.push(scoredOpeners[0]);
   }
 
+  const effectiveMaxTier = hardMode ? 3 : preset.maxTier;
+
   const puzzle = {
     seed: 0,
     difficulty: preset.key,
+    hardMode,
     template,
     cells,
     lines: activeLines,
@@ -723,10 +724,18 @@ function generateCandidatePuzzle(subSeed, preset) {
     initialRevealed,
   };
 
-  // 5. Fast reachability unlock pass (use Tier 2 first, then Tier 3 for Hard/Huge!)
-  const fastSolveOpts = { maxTier: preset.maxTier, maxRefuteCandidates: 12, maxCompNodes: 1800 };
+  // 5. Unlock pass: guarantee 100% logical solvability
+  const fastSolveOpts = {
+    maxTier: effectiveMaxTier,
+    maxRefuteCandidates: hardMode ? (n >= 95 ? 10 : 12) : 10,
+    maxCompVars: hardMode ? 14 : 13,
+    maxCompNodes: hardMode ? (n >= 95 ? 900 : 1200) : 1200,
+    maxHubClusters: hardMode ? (n >= 95 ? 6 : 9) : 6,
+    maxLocalVars: hardMode ? 11 : 11,
+  };
+
   let solveRes = solvePuzzle(puzzle, { maxTier: 2 });
-  if (!solveRes.solved && preset.maxTier >= 3) {
+  if (!solveRes.solved && effectiveMaxTier >= 3) {
     solveRes = solvePuzzle(puzzle, fastSolveOpts);
   }
 
@@ -761,9 +770,16 @@ function generateCandidatePuzzle(subSeed, preset) {
       }
     }
 
-    // 5c. Add an unused non-overlapping line clue touching frontier
+    // 5c. Add an unused non-overlapping line clue touching frontier (non-trivial first in Hard Mode!)
     if (!helped) {
-      for (let ui = 0; ui < unusedLines.length; ui++) {
+      const orderUnused = hardMode
+        ? unusedLines
+            .map((l, idx) => ({ l, idx, triv: l.count === 0 || l.count === l.cells.length ? 1 : 0 }))
+            .sort((a, b) => a.triv - b.triv)
+            .map((o) => o.idx)
+        : unusedLines.map((_, idx) => idx);
+
+      for (const ui of orderUnused) {
         const cand = unusedLines[ui];
         if (cand.cells.some((c) => frontierSet.has(c)) && !headerConflicts(cand, puzzle.lines)) {
           cand.mode = cand.canUseModifier ? cand.naturalMode : CLUE_PLAIN;
@@ -776,7 +792,7 @@ function generateCandidatePuzzle(subSeed, preset) {
     }
 
     // 5d. Add a blue flower clue on an already-solved BLUE cell covering frontier
-    if (!helped && activeFlowerIndices.length < preset.targetFlowersMax + 4) {
+    if (!helped && activeFlowerIndices.length < flowerCap + 2) {
       for (let i = 0; i < n; i++) {
         if (
           solveRes.state[i] === CELL_BLUE &&
@@ -791,11 +807,16 @@ function generateCandidatePuzzle(subSeed, preset) {
       }
     }
 
-    // 5e. Reveal a strategic cell from the stuck frontier
+    // 5e. Reveal a strategic cell from the stuck frontier (prefer non-0 black clue in Hard Mode!)
     if (!helped && solveRes.stuckFrontier.length > 0) {
       const blackFrontier = solveRes.stuckFrontier.filter((idx) => solution[idx] === CELL_BLACK);
       const pool = blackFrontier.length > 0 ? blackFrontier : solveRes.stuckFrontier;
       pool.sort((a, b) => {
+        if (hardMode) {
+          const trivA = solution[a] === CELL_BLACK && (cells[a].blackEval.count === 0 || cells[a].blackEval.count === cells[a].blackEval.existCount) ? 1 : 0;
+          const trivB = solution[b] === CELL_BLACK && (cells[b].blackEval.count === 0 || cells[b].blackEval.count === cells[b].blackEval.existCount) ? 1 : 0;
+          if (trivA !== trivB) return trivA - trivB;
+        }
         const ua = cells[a].neighbors.filter((nb) => solveRes.state[nb] === -1).length;
         const ub = cells[b].neighbors.filter((nb) => solveRes.state[nb] === -1).length;
         return ub - ua;
@@ -813,17 +834,104 @@ function generateCandidatePuzzle(subSeed, preset) {
 
     if (!helped) break;
     solveRes = solvePuzzle(puzzle, { maxTier: 2 });
-    if (!solveRes.solved && preset.maxTier >= 3 && fixGuard % 2 === 0) {
+    if (!solveRes.solved && effectiveMaxTier >= 3 && (hardMode || fixGuard % 2 === 0)) {
       solveRes = solvePuzzle(puzzle, fastSolveOpts);
     }
   }
 
-  if (!solveRes.solved && preset.maxTier >= 3) {
+  if (!solveRes.solved && effectiveMaxTier >= 3) {
     solveRes = solvePuzzle(puzzle, fastSolveOpts);
   }
   if (!solveRes.solved) return null;
 
-  // 6. Fast 2-Stage Clue Sculpting Pass (Tier 2 fast check first; per-phase Tier 3 budgets!)
+  // =========================================================================
+  // 6. Clue Sculpting Pass: Normal Mode vs Anti-Autopilot HARD MODE!
+  // =========================================================================
+  let mysteryCount = 0;
+
+  if (hardMode) {
+    mysteryCount = sculptHardMode(puzzle, rng, preset, blackIndices, activeFlowerIndices, fastSolveOpts);
+  } else {
+    mysteryCount = sculptNormalMode(puzzle, rng, preset, blackIndices, activeFlowerIndices, fastSolveOpts);
+  }
+
+  // 7. Full strict verification (100% pure-logic zero-guess guarantee!)
+  const finalSolve = solvePuzzle(puzzle, { maxTier: effectiveMaxTier });
+  if (!finalSolve.solved) return null;
+
+  const clueErrors = verifyPuzzleCluesAgainstSolution(puzzle);
+  if (clueErrors.length > 0) {
+    throw new Error(`Generator clue mismatch: ${clueErrors.join('; ')}`);
+  }
+
+  const flowerCount = cells.filter((c) => c.flowerClue !== null).length;
+  const modCount =
+    cells.filter((c) => c.clue && c.clue.mode !== CLUE_PLAIN).length +
+    puzzle.lines.filter((l) => l.mode !== CLUE_PLAIN).length;
+
+  const t1Waves = finalSolve.tierCounts[1];
+  const t2Waves = finalSolve.tierCounts[2];
+  const t3Waves = finalSolve.tierCounts[3];
+  const t1Cells = finalSolve.tierCells[1];
+  const t2Cells = finalSolve.tierCells[2];
+  const t3Cells = finalSolve.tierCells[3];
+  const multiClueWaves = t2Waves + t3Waves;
+  const multiClueCells = t2Cells + t3Cells;
+
+  let score = 0;
+  if (hardMode) {
+    // Hard Mode strongly maximizes multi-clue tandem bottlenecks & early brain engagement!
+    score += t2Waves * 14;
+    score += t3Waves * 38;
+    score += t2Cells * 2.5 + t3Cells * 6;
+    if (finalSolve.firstBottleneckDepth >= 0 && finalSolve.firstBottleneckDepth <= 5) score += 24;
+    else if (finalSolve.firstBottleneckDepth >= 0 && finalSolve.firstBottleneckDepth <= 12) score += 12;
+    if (finalSolve.usedGlobalRemaining) score += 12;
+    score += Math.min(mysteryCount, 30) * 0.8;
+    // Penalize boards that remained mostly autopilot
+    const totalUnlocked = Math.max(1, t1Cells + t2Cells + t3Cells);
+    if (multiClueWaves < 3) score -= 50;
+    if (t3Waves === 0) score -= 25;
+    if (t1Cells / totalUnlocked > 0.88) score -= 25;
+  } else {
+    score += t2Waves * 5;
+    score += t3Waves * 14;
+    score += Math.min(flowerCount, 6) * 3;
+    score += Math.min(modCount, 8) * 2;
+    score += Math.min(mysteryCount, 12) * 1;
+    if (finalSolve.usedGlobalRemaining) score += 6;
+    if (preset.wantTier2 && t2Waves === 0 && t3Waves === 0) score -= 20;
+    if (preset.wantTier3 && t3Waves === 0) score -= 10;
+  }
+
+  puzzle.metrics = {
+    cellCount: n,
+    blueCount: totalBlue,
+    lineCount: puzzle.lines.length,
+    flowerCount,
+    mysteryCount,
+    modifierCount: modCount,
+    initialRevealedCount: puzzle.initialRevealed.length,
+    maxTier: finalSolve.maxTier,
+    tierCounts: finalSolve.tierCounts,
+    tierCells: finalSolve.tierCells,
+    multiClueWaves,
+    multiClueCells,
+    firstBottleneckDepth: finalSolve.firstBottleneckDepth,
+    usedGlobalRemaining: finalSolve.usedGlobalRemaining,
+    qualityScore: score,
+  };
+
+  return puzzle;
+}
+
+/**
+ * Normal Mode sculptor: balanced clean clue density with smooth classic Hexcells flow.
+ */
+function sculptNormalMode(puzzle, rng, preset, blackIndices, activeFlowerIndices, fastSolveOpts) {
+  const { cells } = puzzle;
+  const n = cells.length;
+
   const makeCheck = (t3Budget) => {
     let left = preset.maxTier >= 3 ? t3Budget : 0;
     return () => {
@@ -836,52 +944,38 @@ function generateCandidatePuzzle(subSeed, preset) {
     };
   };
 
-  // 6a. Trim excess initial reveals
   const checkInit = makeCheck(2);
   if (puzzle.initialRevealed.length > preset.minInitialRevealed) {
-    const shuffledInit = shuffle(rng, puzzle.initialRevealed);
-    for (const idx of shuffledInit) {
+    for (const idx of shuffle(rng, puzzle.initialRevealed)) {
       if (puzzle.initialRevealed.length <= preset.minInitialRevealed) break;
       const pos = puzzle.initialRevealed.indexOf(idx);
       if (pos === -1) continue;
       puzzle.initialRevealed.splice(pos, 1);
-      if (!checkInit()) {
-        puzzle.initialRevealed.splice(pos, 0, idx);
-      }
+      if (!checkInit()) puzzle.initialRevealed.splice(pos, 0, idx);
     }
   }
 
-  // 6b. Trim redundant line headers toward targetLinesMin..targetLinesMax
   const checkLines = makeCheck(4);
   const targetLines = randInt(rng, preset.targetLinesMin, preset.targetLinesMax);
-  const lineObjs = shuffle(rng, puzzle.lines.slice());
-  for (const lineObj of lineObjs) {
+  for (const lineObj of shuffle(rng, puzzle.lines.slice())) {
     if (puzzle.lines.length <= targetLines) break;
     const pos = puzzle.lines.indexOf(lineObj);
     if (pos === -1) continue;
     puzzle.lines.splice(pos, 1);
-    if (!checkLines()) {
-      puzzle.lines.splice(pos, 0, lineObj);
-    }
+    if (!checkLines()) puzzle.lines.splice(pos, 0, lineObj);
   }
 
-  // 6c. Trim excess blue flowers
   const checkFlowers = makeCheck(3);
-  const flowerOrder = shuffle(rng, activeFlowerIndices.slice());
   let currentFlowers = activeFlowerIndices.length;
   const minFlowers = preset.key === 'small' ? 1 : preset.key === 'medium' ? 2 : preset.key === 'large' ? 4 : 5;
-  for (const fi of flowerOrder) {
+  for (const fi of shuffle(rng, activeFlowerIndices.slice())) {
     if (currentFlowers <= Math.min(minFlowers, preset.targetFlowersMax)) break;
     const saved = cells[fi].flowerClue;
     cells[fi].flowerClue = null;
-    if (checkFlowers()) {
-      currentFlowers--;
-    } else {
-      cells[fi].flowerClue = saved;
-    }
+    if (checkFlowers()) currentFlowers--;
+    else cells[fi].flowerClue = saved;
   }
 
-  // 6d. Convert non-essential black clues into "?" mystery cells (batched for large boards!)
   const checkMystery = makeCheck(4);
   const initialSet = new Set(puzzle.initialRevealed);
   const removableBlack = shuffle(
@@ -915,106 +1009,237 @@ function generateCandidatePuzzle(subSeed, preset) {
     }
   }
 
-  // 6e. Downgrade a portion of non-essential {n}/-n- modifiers to plain
   const checkMods = makeCheck(3);
   const modCells = shuffle(
     rng,
     blackIndices.filter((idx) => cells[idx].clue && cells[idx].clue.mode !== CLUE_PLAIN)
   );
-  const modCellLimit = Math.min(10, Math.floor(modCells.length * 0.35));
-  for (let i = 0; i < modCellLimit; i++) {
+  for (let i = 0; i < Math.min(10, Math.floor(modCells.length * 0.35)); i++) {
     const idx = modCells[i];
     const savedMode = cells[idx].clue.mode;
     cells[idx].clue.mode = CLUE_PLAIN;
-    if (!checkMods()) {
-      cells[idx].clue.mode = savedMode;
-    }
+    if (!checkMods()) cells[idx].clue.mode = savedMode;
   }
   const modLines = shuffle(
     rng,
     puzzle.lines.filter((l) => l.mode !== CLUE_PLAIN)
   );
-  const modLineLimit = Math.min(6, Math.floor(modLines.length * 0.35));
-  for (let i = 0; i < modLineLimit; i++) {
+  for (let i = 0; i < Math.min(6, Math.floor(modLines.length * 0.35)); i++) {
     const l = modLines[i];
     const savedMode = l.mode;
     l.mode = CLUE_PLAIN;
-    if (!checkMods()) {
-      l.mode = savedMode;
+    if (!checkMods()) l.mode = savedMode;
+  }
+
+  return mysteryCount;
+}
+
+/**
+ * HARD MODE Anti-Autopilot "Tier-1-Killer" Sculptor!
+ *
+ * Traces WHICH specific clues are giving away single-clue Tier 1 moves, then surgically
+ * removes or turns those exact autopilot offenders into "?" mystery cells while keeping
+ * the board 100% logically solvable via multi-clue Tier 2 & Tier 3 tandem deductions!
+ */
+function sculptHardMode(puzzle, rng, preset, blackIndices, activeFlowerIndices, fastSolveOpts) {
+  const { cells } = puzzle;
+  const n = cells.length;
+
+  const makeHardCheck = (t3Budget) => {
+    let left = t3Budget;
+    return () => {
+      if (solvePuzzle(puzzle, { maxTier: 2 }).solved) return true;
+      if (left > 0) {
+        left--;
+        return solvePuzzle(puzzle, fastSolveOpts).solved;
+      }
+      return false;
+    };
+  };
+
+  // Initial Tier-1 autopilot hit trace
+  let trace = solvePuzzle(puzzle, { ...fastSolveOpts, trackHits: true });
+  let hits = trace.tier1ClueHits || new Map();
+
+  // Pass 1: Trim redundant initial reveals down to 1 (force tricky openings!)
+  const checkInit = makeHardCheck(2);
+  if (puzzle.initialRevealed.length > 1) {
+    const initRanked = puzzle.initialRevealed
+      .slice()
+      .sort((a, b) => (hits.get(`black:${b}`) || 0) - (hits.get(`black:${a}`) || 0));
+    for (const idx of initRanked) {
+      if (puzzle.initialRevealed.length <= 1) break;
+      const pos = puzzle.initialRevealed.indexOf(idx);
+      if (pos === -1) continue;
+      puzzle.initialRevealed.splice(pos, 1);
+      if (!checkInit()) puzzle.initialRevealed.splice(pos, 0, idx);
     }
   }
 
-  // 7. Full strict verification
-  const finalSolve = solvePuzzle(puzzle, { maxTier: preset.maxTier });
-  if (!finalSolve.solved) return null;
+  // Pass 2: Kill autopilot line headers (especially 0/full lines & highest Tier-1 hit lines!)
+  const checkLines = makeHardCheck(n >= 95 ? 4 : 6);
+  const rankedLineObjs = puzzle.lines
+    .map((lineObj, li) => ({
+      lineObj,
+      score:
+        (lineObj.count === 0 || lineObj.count === lineObj.cells.length ? 100 : 0) +
+        (hits.get(`line:${li}`) || 0) * 5 +
+        rng() * 1.5,
+    }))
+    .sort((a, b) => b.score - a.score)
+    .map((o) => o.lineObj);
 
-  const clueErrors = verifyPuzzleCluesAgainstSolution(puzzle);
-  if (clueErrors.length > 0) {
-    throw new Error(`Generator clue mismatch: ${clueErrors.join('; ')}`);
+  const minHardLines = Math.max(3, Math.floor(preset.targetLinesMin * 0.72));
+  for (const lineObj of rankedLineObjs) {
+    if (puzzle.lines.length <= minHardLines) break;
+    const pos = puzzle.lines.indexOf(lineObj);
+    if (pos === -1) continue;
+    const isAutopilot =
+      lineObj.count === 0 ||
+      lineObj.count === lineObj.cells.length ||
+      puzzle.lines.length > preset.targetLinesMin + 3;
+    if (!isAutopilot && rng() < 0.35) continue;
+
+    puzzle.lines.splice(pos, 1);
+    if (!checkLines()) {
+      puzzle.lines.splice(pos, 0, lineObj);
+    }
   }
 
-  const flowerCount = cells.filter((c) => c.flowerClue !== null).length;
-  const modCount =
-    cells.filter((c) => c.clue && c.clue.mode !== CLUE_PLAIN).length +
-    puzzle.lines.filter((l) => l.mode !== CLUE_PLAIN).length;
+  // Refresh hit trace after line removals
+  trace = solvePuzzle(puzzle, { ...fastSolveOpts, trackHits: true });
+  hits = trace.tier1ClueHits || new Map();
 
-  let score = 0;
-  score += finalSolve.tierCounts[2] * 5;
-  score += finalSolve.tierCounts[3] * 14;
-  score += Math.min(flowerCount, 6) * 3;
-  score += Math.min(modCount, 8) * 2;
-  score += Math.min(mysteryCount, 12) * 1;
-  if (finalSolve.usedGlobalRemaining) score += 6;
-  if (preset.wantTier2 && finalSolve.tierCounts[2] === 0 && finalSolve.tierCounts[3] === 0) {
-    score -= 20;
-  }
-  if (preset.wantTier3 && finalSolve.tierCounts[3] === 0) {
-    score -= 10;
-  }
+  // Pass 3: Surgical Black-Cell Tier-1-Killer!
+  const initialSet = new Set(puzzle.initialRevealed);
+  const maxMystery = Math.floor(blackIndices.length * 0.62);
+  let mysteryCount = 0;
 
-  puzzle.metrics = {
-    cellCount: n,
-    blueCount: totalBlue,
-    lineCount: puzzle.lines.length,
-    flowerCount,
-    mysteryCount,
-    modifierCount: modCount,
-    initialRevealedCount: puzzle.initialRevealed.length,
-    maxTier: finalSolve.maxTier,
-    tierCounts: finalSolve.tierCounts,
-    usedGlobalRemaining: finalSolve.usedGlobalRemaining,
-    qualityScore: score,
+  const runBlackKillerWave = (t3Budget, maxTrials) => {
+    const check = makeHardCheck(t3Budget);
+    const ranked = blackIndices
+      .filter((idx) => !initialSet.has(idx) && cells[idx].clue !== null)
+      .map((idx) => {
+        const ev = cells[idx].blackEval;
+        const isZeroOrFull = ev.count === 0 || ev.count === ev.existCount;
+        const h = hits.get(`black:${idx}`) || 0;
+        return {
+          idx,
+          score: (isZeroOrFull ? 40 : 0) + h * 10 + rng() * 2,
+        };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    const limit = Math.min(ranked.length, maxTrials);
+    for (let i = 0; i < limit && mysteryCount < maxMystery; i++) {
+      const bi = ranked[i].idx;
+      const saved = cells[bi].clue;
+      cells[bi].clue = null;
+      if (check()) {
+        mysteryCount++;
+      } else {
+        cells[bi].clue = saved;
+      }
+    }
   };
 
-  return puzzle;
+  // Wave 3A: Kill top autopilot black cells first
+  runBlackKillerWave(n >= 95 ? 6 : 10, Math.min(blackIndices.length, n >= 95 ? 28 : 38));
+
+  // Refresh hit trace — killing Wave 3A exposes secondary Tier-1 giveaways!
+  trace = solvePuzzle(puzzle, { ...fastSolveOpts, trackHits: true });
+  hits = trace.tier1ClueHits || new Map();
+
+  // Wave 3B: Second surgical pass on newly-dominant Tier-1 black giveaways!
+  if (mysteryCount < maxMystery) {
+    runBlackKillerWave(n >= 95 ? 5 : 8, Math.min(blackIndices.length, n >= 95 ? 20 : 24));
+  }
+
+  // Pass 4: Trim autopilot blue flowers
+  const checkFlowers = makeHardCheck(3);
+  const rankedFlowers = activeFlowerIndices
+    .filter((fi) => cells[fi].flowerClue !== null)
+    .map((fi) => ({ fi, score: (hits.get(`flower:${fi}`) || 0) * 8 + rng() * 2 }))
+    .sort((a, b) => b.score - a.score);
+
+  let currentFlowers = rankedFlowers.length;
+  const minHardFlowers = preset.key === 'small' ? 1 : preset.key === 'medium' ? 3 : preset.key === 'large' ? 5 : 7;
+  for (const { fi } of rankedFlowers) {
+    if (currentFlowers <= minHardFlowers) break;
+    const saved = cells[fi].flowerClue;
+    cells[fi].flowerClue = null;
+    if (checkFlowers()) currentFlowers--;
+    else cells[fi].flowerClue = saved;
+  }
+
+  // Pass 5: Downgrade autopilot {n}/-n- modifiers
+  const checkMods = makeHardCheck(3);
+  const modCells = blackIndices
+    .filter((idx) => cells[idx].clue && cells[idx].clue.mode !== CLUE_PLAIN)
+    .sort((a, b) => (hits.get(`black:${b}`) || 0) - (hits.get(`black:${a}`) || 0));
+  for (let i = 0; i < Math.min(8, modCells.length); i++) {
+    const idx = modCells[i];
+    const savedMode = cells[idx].clue.mode;
+    cells[idx].clue.mode = CLUE_PLAIN;
+    if (!checkMods()) cells[idx].clue.mode = savedMode;
+  }
+
+  const modLines = puzzle.lines
+    .map((l, li) => ({ l, h: hits.get(`line:${li}`) || 0 }))
+    .filter((o) => o.l.mode !== CLUE_PLAIN)
+    .sort((a, b) => b.h - a.h);
+  for (let i = 0; i < Math.min(5, modLines.length); i++) {
+    const l = modLines[i].l;
+    const savedMode = l.mode;
+    l.mode = CLUE_PLAIN;
+    if (!checkMods()) l.mode = savedMode;
+  }
+
+  return mysteryCount;
 }
 
 /**
  * Main entry point: deterministically generates a verified zero-guess Hexcells Infinite puzzle.
- * Supports 'varied' (Random Mix) which deterministically picks across Classic, Large, and Huge!
+ *
+ * @param {number} seed
+ * @param {string} difficultyKey - 'varied' | 'small' | 'medium' | 'large' | 'xl'
+ * @param {object} [options]
+ * @param {boolean} [options.hardMode=false] - Enables multi-clue tandem Hard Mode generation!
  */
-export function generatePuzzle(seed, difficultyKey = 'varied') {
+export function generatePuzzle(seed, difficultyKey = 'varied', options = {}) {
+  const hardMode = Boolean(options.hardMode);
   const requested = DIFFICULTY_PRESETS[difficultyKey] || DIFFICULTY_PRESETS.varied;
 
   let effectivePreset = requested;
   if (requested.isMix) {
-    const mixRng = createRng(mixSeed(seed, 'mix-size-pick'));
+    const mixRng = createRng(mixSeed(seed, hardMode ? 'mix-size-hard' : 'mix-size-pick'));
     const pickedKey = pick(mixRng, requested.pool);
     effectivePreset = DIFFICULTY_PRESETS[pickedKey];
   }
 
-  const baseSeed = mixSeed(seed, effectivePreset.key);
+  const salt = `${effectivePreset.key}:${hardMode ? 'hard' : 'normal'}`;
+  const baseSeed = mixSeed(seed, salt);
+  const attempts = hardMode ? 2 : effectivePreset.maxAttempts;
 
   let best = null;
-  for (let attempt = 0; attempt < effectivePreset.maxAttempts; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const subSeed = mixSeed(baseSeed, `try-${attempt}`);
-    const cand = generateCandidatePuzzle(subSeed, effectivePreset);
+    const cand = generateCandidatePuzzle(subSeed, effectivePreset, hardMode);
     if (!cand) continue;
     if (!best || cand.metrics.qualityScore > best.metrics.qualityScore) {
       best = cand;
     }
+
     const m = cand.metrics;
-    if (
+    if (hardMode) {
+      const targetMultiWaves =
+        effectivePreset.key === 'small' ? 3 :
+        effectivePreset.key === 'medium' ? 5 :
+        effectivePreset.key === 'large' ? 6 : 7;
+      if (m.multiClueWaves >= targetMultiWaves && m.tierCounts[3] >= 2) {
+        break;
+      }
+    } else if (
       (!effectivePreset.wantTier2 || m.tierCounts[2] >= 1 || m.tierCounts[3] >= 1) &&
       (!effectivePreset.wantTier3 || m.tierCounts[3] >= 1) &&
       m.flowerCount >= 1 &&
@@ -1026,15 +1251,16 @@ export function generatePuzzle(seed, difficultyKey = 'varied') {
 
   let extra = 100;
   while (!best && extra < 120) {
-    best = generateCandidatePuzzle(mixSeed(baseSeed, `fallback-${extra++}`), effectivePreset);
+    best = generateCandidatePuzzle(mixSeed(baseSeed, `fallback-${extra++}`), effectivePreset, hardMode);
   }
 
   if (!best) {
-    throw new Error(`Failed to generate solvable puzzle for seed ${seed} (${difficultyKey})`);
+    throw new Error(`Failed to generate solvable puzzle for seed ${seed} (${difficultyKey}, hard=${hardMode})`);
   }
 
   best.seed = seed;
-  best.difficulty = requested.key;          // Requested preset ('varied', 'small', 'medium', 'large', 'xl')
-  best.sizeTier = effectivePreset.key;      // Actual generated tier ('small', 'medium', 'large', 'xl')
+  best.difficulty = requested.key;
+  best.sizeTier = effectivePreset.key;
+  best.hardMode = hardMode;
   return best;
 }

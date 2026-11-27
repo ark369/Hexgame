@@ -22,8 +22,9 @@
     <!-- Top HUD Bar -->
     <header class="top-hud">
       <div class="hud-left">
-        <button id="btn-seed-menu" class="seed-chip" type="button" aria-label="Choose board size or enter seed">
+        <button id="btn-seed-menu" class="seed-chip" type="button" aria-label="Choose board size, logic difficulty, or enter seed">
           <span id="hud-diff-badge" class="seed-chip-badge">Classic</span>
+          <span id="hud-hard-tag" class="seed-hard-tag is-hidden" title="Hard Mode">H</span>
           <span class="seed-chip-sep" aria-hidden="true"></span>
           <span id="hud-seed-num" class="seed-chip-num">00000000</span>
           <svg class="seed-chip-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -60,6 +61,12 @@
     <!-- Full-Bleed Interactive Hex Board -->
     <main class="board-stage" aria-label="Hexcells puzzle board">
       <div id="stage-toast" class="stage-toast" role="status" aria-live="polite"></div>
+      <div id="stage-loader" class="stage-loader" aria-hidden="true">
+        <svg class="loader-hex" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <polygon points="18,3 23,12 18,21 6,21 1,12 6,3"></polygon>
+        </svg>
+        <span id="stage-loader-text">Crafting board…</span>
+      </div>
       <svg id="board-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Interactive Hexcells board"></svg>
 
       <div class="stage-floating-actions">
@@ -157,6 +164,20 @@
       </div>
 
       <div>
+        <div class="section-label">Logic Difficulty</div>
+        <div id="logic-mode-switcher" class="logic-switcher" data-hard="false" role="radiogroup" aria-label="Logic difficulty">
+          <div class="logic-slider" aria-hidden="true"></div>
+          <button id="btn-logic-normal" class="logic-btn is-active" type="button" role="radio" aria-checked="true">
+            <span>Normal</span>
+          </button>
+          <button id="btn-logic-hard" class="logic-btn" type="button" role="radio" aria-checked="false">
+            <span>Hard</span>
+          </button>
+        </div>
+        <p id="logic-mode-desc" class="logic-mode-desc">Balanced classic flow — direct deductions with occasional shared-hex logic.</p>
+      </div>
+
+      <div>
         <div class="section-label">Board Size &amp; Variety</div>
         <div class="diff-grid" id="diff-grid">
           <button class="diff-card diff-card-wide is-selected" data-diff="varied" type="button">
@@ -168,22 +189,22 @@
           </button>
           <button class="diff-card" data-diff="small" type="button">
             <span class="diff-name">Compact</span>
-            <span class="diff-sub">Easy · Quick Break</span>
+            <span class="diff-sub">Quick Break</span>
             <span class="diff-cells">22–36 hexes</span>
           </button>
           <button class="diff-card" data-diff="medium" type="button">
             <span class="diff-name">Classic</span>
-            <span class="diff-sub">Medium · Varied</span>
+            <span class="diff-sub">Varied Shapes</span>
             <span class="diff-cells">40–66 hexes</span>
           </button>
           <button class="diff-card" data-diff="large" type="button">
             <span class="diff-name">Large</span>
-            <span class="diff-sub">Hard · Full Infinite</span>
+            <span class="diff-sub">Full Infinite</span>
             <span class="diff-cells">70–106 hexes</span>
           </button>
           <button class="diff-card" data-diff="xl" type="button">
             <span class="diff-name">Huge</span>
-            <span class="diff-sub">Master · Epic Scale</span>
+            <span class="diff-sub">Epic Scale</span>
             <span class="diff-cells">110–152 hexes</span>
           </button>
         </div>
