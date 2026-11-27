@@ -94,8 +94,8 @@ console.log('=== 2. Exact Hexcells Infinite Ruleset Unit Tests ===');
   console.log('  [PASS] All Hexcells Infinite ring/gap/line/flower rules & deductions exact');
 }
 
-console.log('=== 3. Generator & Solver Stress Test (80 Random Seeds Across 4 Presets) ===');
-const presets = ['small', 'medium', 'large', 'xl'];
+console.log('=== 3. Generator & Solver Stress Test (100 Random Seeds Across All Presets) ===');
+const presets = ['small', 'medium', 'large', 'xl', 'varied'];
 for (const key of presets) {
   const times = [];
   let tier1Only = 0;
@@ -103,10 +103,13 @@ for (const key of presets) {
   let tier3Count = 0;
   let globalRemUsed = 0;
   let sumCells = 0;
+  let minCells = Infinity;
+  let maxCells = 0;
   let sumLines = 0;
   let sumFlowers = 0;
   let sumMods = 0;
   let sumMystery = 0;
+  const templatesSeen = new Set();
 
   const numSeeds = 20;
   for (let i = 0; i < numSeeds; i++) {
@@ -115,6 +118,7 @@ for (const key of presets) {
     const puzzle = generatePuzzle(seed, key);
     const dt = performance.now() - t0;
     times.push(dt);
+    templatesSeen.add(puzzle.template);
 
     // Determinism check on first seed of each preset
     if (i === 0) {
@@ -128,8 +132,9 @@ for (const key of presets) {
     const clueErrs = verifyPuzzleCluesAgainstSolution(puzzle);
     assert.equal(clueErrs.length, 0, `Clue errors on seed ${seed}: ${clueErrs.join(', ')}`);
 
-    const res = solvePuzzle(puzzle, { maxTier: DIFFICULTY_PRESETS[key].maxTier });
-    assert.equal(res.solved, true, `Seed ${seed} (${key}) failed zero-guess solve!`);
+    const effectiveTier = DIFFICULTY_PRESETS[puzzle.sizeTier].maxTier;
+    const res = solvePuzzle(puzzle, { maxTier: effectiveTier });
+    assert.equal(res.solved, true, `Seed ${seed} (${key}/${puzzle.sizeTier}) failed zero-guess solve!`);
 
     // Verify no overlapping line headers
     for (let a = 0; a < puzzle.lines.length; a++) {
@@ -145,7 +150,10 @@ for (const key of presets) {
     else tier3Count++;
     if (res.usedGlobalRemaining) globalRemUsed++;
 
-    sumCells += puzzle.metrics.cellCount;
+    const cc = puzzle.metrics.cellCount;
+    sumCells += cc;
+    if (cc < minCells) minCells = cc;
+    if (cc > maxCells) maxCells = cc;
     sumLines += puzzle.metrics.lineCount;
     sumFlowers += puzzle.metrics.flowerCount;
     sumMods += puzzle.metrics.modifierCount;
@@ -155,11 +163,12 @@ for (const key of presets) {
   const avgMs = times.reduce((a, b) => a + b, 0) / times.length;
   const maxMs = Math.max(...times);
   console.log(
-    `  [${key.toUpperCase().padEnd(6)}] 20/20 verified ZERO-GUESS | ` +
+    `  [${key.toUpperCase().padEnd(6)}] 20/20 ZERO-GUESS | ` +
     `avg=${avgMs.toFixed(1)}ms max=${maxMs.toFixed(1)}ms | ` +
-    `cells=${(sumCells / numSeeds).toFixed(1)} lines=${(sumLines / numSeeds).toFixed(1)} ` +
-    `flowers=${(sumFlowers / numSeeds).toFixed(1)} mods=${(sumMods / numSeeds).toFixed(1)} ?=${(sumMystery / numSeeds).toFixed(1)} | ` +
-    `tiers(T1/T2/T3)=${tier1Only}/${tier2Count}/${tier3Count} globalRem=${globalRemUsed}`
+    `cells=${(sumCells / numSeeds).toFixed(1)} (${minCells}..${maxCells}) shapes=${templatesSeen.size} | ` +
+    `lines=${(sumLines / numSeeds).toFixed(1)} flowers=${(sumFlowers / numSeeds).toFixed(1)} ` +
+    `mods=${(sumMods / numSeeds).toFixed(1)} ?=${(sumMystery / numSeeds).toFixed(1)} | ` +
+    `T1/T2/T3=${tier1Only}/${tier2Count}/${tier3Count}`
   );
 }
 

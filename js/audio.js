@@ -21,17 +21,12 @@ class SoundEngine {
   constructor() {
     this.ctx = null;
     this.enabled = true;
-    this.hapticsEnabled = true;
     this.streakIndex = 0;
     this.lastBlueTime = 0;
   }
 
   setEnabled(val) {
     this.enabled = Boolean(val);
-  }
-
-  setHapticsEnabled(val) {
-    this.hapticsEnabled = Boolean(val);
   }
 
   ensureContext() {
@@ -48,21 +43,11 @@ class SoundEngine {
     return this.ctx;
   }
 
-  vibrate(pattern) {
-    if (!this.hapticsEnabled) return;
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      try {
-        navigator.vibrate(pattern);
-      } catch (_) {}
-    }
-  }
-
   /**
    * Soft marimba/kalimba bell tone for marking a correct BLUE hex.
    * Gently ascends the pentatonic scale on rapid consecutive solves.
    */
   playBlue() {
-    this.vibrate(10);
     const ctx = this.ensureContext();
     if (!ctx) return;
 
@@ -82,7 +67,6 @@ class SoundEngine {
    * Soft percussive muted click for clearing a correct BLACK hex.
    */
   playBlack() {
-    this.vibrate(6);
     const ctx = this.ensureContext();
     if (!ctx) return;
 
@@ -107,7 +91,6 @@ class SoundEngine {
    * Gentle low wooden thud on a mistake.
    */
   playMistake() {
-    this.vibrate([25, 40, 35]);
     const ctx = this.ensureContext();
     if (!ctx) return;
 
@@ -132,7 +115,6 @@ class SoundEngine {
    * Delicate subtle tick for toggling a guide ray, flower outline, or dimming a clue.
    */
   playTick(high = true) {
-    this.vibrate(4);
     const ctx = this.ensureContext();
     if (!ctx) return;
 
@@ -156,7 +138,6 @@ class SoundEngine {
    * Warm Hexcells-style ascending arpeggio chord on puzzle completion.
    */
   playVictory(perfect = false) {
-    this.vibrate(perfect ? [15, 30, 15, 30, 40] : [15, 30, 25]);
     const ctx = this.ensureContext();
     if (!ctx) return;
 
@@ -178,7 +159,6 @@ class SoundEngine {
     osc1.type = 'sine';
     osc1.frequency.setValueAtTime(freq, startTime);
 
-    // Subtle soft harmonic overtone for warm acoustic chime texture
     osc2.type = 'triangle';
     osc2.frequency.setValueAtTime(freq * 2, startTime);
     const overtoneGain = ctx.createGain();

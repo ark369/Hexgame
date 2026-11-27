@@ -58,7 +58,7 @@ class HexcellsApp {
     this.lastTickAt = 0;
 
     // Selected difficulty inside New Game sheet
-    this.pendingDifficulty = this.settings.lastDifficulty || 'medium';
+    this.pendingDifficulty = this.settings.lastDifficulty || 'varied';
 
     // Toast timer
     this.toastTimer = null;
@@ -130,7 +130,6 @@ class HexcellsApp {
 
       toggleDark: $('toggle-dark'),
       toggleSound: $('toggle-sound'),
-      toggleHaptics: $('toggle-haptics'),
       toggleLongPress: $('toggle-longpress'),
       toggleAutoDim: $('toggle-autodim'),
       toggleCountdown: $('toggle-countdown'),
@@ -159,8 +158,9 @@ class HexcellsApp {
 
     this.dom.btnQuickNew.addEventListener('click', () => {
       sound.playTick(true);
-      this.startNewPuzzle(generateRandomSeed(), this.settings.lastDifficulty || 'medium', false);
-      this.showToast('New verified zero-guess board');
+      this.startNewPuzzle(generateRandomSeed(), this.settings.lastDifficulty || 'varied', false);
+      const tierPreset = DIFFICULTY_PRESETS[this.puzzle.sizeTier] || DIFFICULTY_PRESETS.medium;
+      this.showToast(`${tierPreset.name} · ${this.puzzle.cells.length} hexes`);
     });
 
     this.dom.btnResetView.addEventListener('click', () => {
@@ -185,8 +185,8 @@ class HexcellsApp {
     // New Game sheet interactions
     this.dom.btnPlayDaily.addEventListener('click', () => {
       this.closeAllSheets();
-      this.startNewPuzzle(getDailySeed(), 'medium', true);
-      this.showToast('Daily Infinite board loaded');
+      this.startNewPuzzle(getDailySeed(), 'large', true);
+      this.showToast(`Daily · ${this.puzzle.cells.length} hexes`);
     });
 
     this.dom.diffGrid.querySelectorAll('.diff-card').forEach((card) => {
@@ -209,6 +209,8 @@ class HexcellsApp {
       saveSettings(this.settings);
       this.closeAllSheets();
       this.startNewPuzzle(seed, this.pendingDifficulty, false);
+      const tierPreset = DIFFICULTY_PRESETS[this.puzzle.sizeTier] || DIFFICULTY_PRESETS.medium;
+      this.showToast(`${tierPreset.name} · ${this.puzzle.cells.length} hexes`);
     });
 
     this.dom.btnShareSeed.addEventListener('click', () => this._copyShareLink());
@@ -233,7 +235,6 @@ class HexcellsApp {
     });
 
     wireToggle(this.dom.toggleSound, 'sound', () => sound.setEnabled(this.settings.sound));
-    wireToggle(this.dom.toggleHaptics, 'haptics', () => sound.setHapticsEnabled(this.settings.haptics));
     wireToggle(this.dom.toggleLongPress, 'longPressAlt');
     wireToggle(this.dom.toggleAutoDim, 'autoDimResolved', () => {
       if (this.settings.autoDimResolved) this._applyAutoDim();
@@ -252,7 +253,9 @@ class HexcellsApp {
     this.dom.btnVictoryShare.addEventListener('click', () => this._copyShareLink());
     this.dom.btnVictoryNext.addEventListener('click', () => {
       this.closeAllSheets();
-      this.startNewPuzzle(generateRandomSeed(), this.settings.lastDifficulty || 'medium', false);
+      this.startNewPuzzle(generateRandomSeed(), this.settings.lastDifficulty || 'varied', false);
+      const tierPreset = DIFFICULTY_PRESETS[this.puzzle.sizeTier] || DIFFICULTY_PRESETS.medium;
+      this.showToast(`${tierPreset.name} · ${this.puzzle.cells.length} hexes`);
     });
 
     // Desktop keyboard shortcuts
@@ -302,15 +305,15 @@ class HexcellsApp {
   }
 
   _bootstrapInitialGame() {
-    // 1. Check URL query params (?seed=12345678&size=medium or ?daily=1)
+    // 1. Check URL query params (?seed=12345678&size=large or ?daily=1)
     const params = new URLSearchParams(window.location.search);
     if (params.get('daily') === '1') {
-      this.startNewPuzzle(getDailySeed(), 'medium', true);
+      this.startNewPuzzle(getDailySeed(), 'large', true);
       return;
     }
     if (params.has('seed')) {
       const seed = normalizeSeed(params.get('seed'));
-      const diff = DIFFICULTY_PRESETS[params.get('size')] ? params.get('size') : 'medium';
+      const diff = DIFFICULTY_PRESETS[params.get('size')] ? params.get('size') : 'varied';
       this.settings.lastDifficulty = diff;
       saveSettings(this.settings);
       this.startNewPuzzle(seed, diff, false);
@@ -326,8 +329,8 @@ class HexcellsApp {
       } catch (_) {}
     }
 
-    // 3. Otherwise generate a fresh Classic board sized cleanly to phone
-    this.startNewPuzzle(generateRandomSeed(), this.settings.lastDifficulty || 'medium', false);
+    // 3. Otherwise generate a fresh board using selected size / Random Mix
+    this.startNewPuzzle(generateRandomSeed(), this.settings.lastDifficulty || 'varied', false);
   }
 
   _applyTheme() {
@@ -340,11 +343,9 @@ class HexcellsApp {
 
   _syncSettingsUI() {
     sound.setEnabled(this.settings.sound);
-    sound.setHapticsEnabled(this.settings.haptics);
 
     this.dom.toggleDark.setAttribute('aria-checked', String(this.settings.theme === 'dark'));
     this.dom.toggleSound.setAttribute('aria-checked', String(this.settings.sound));
-    this.dom.toggleHaptics.setAttribute('aria-checked', String(this.settings.haptics));
     this.dom.toggleLongPress.setAttribute('aria-checked', String(this.settings.longPressAlt));
     this.dom.toggleAutoDim.setAttribute('aria-checked', String(this.settings.autoDimResolved));
     this.dom.toggleCountdown.setAttribute('aria-checked', String(this.settings.countdownMode));
@@ -369,11 +370,11 @@ class HexcellsApp {
           : `Solved (${done.mistakes} mistake${done.mistakes === 1 ? '' : 's'})`;
       this.dom.btnPlayDaily.textContent = 'Replay Daily';
     } else {
-      this.dom.dailyStatusLabel.textContent = `Seed #${formatSeed(getDailySeed())} · Classic`;
+      this.dom.dailyStatusLabel.textContent = `Seed #${formatSeed(getDailySeed())} · Large`;
       this.dom.btnPlayDaily.textContent = 'Play Daily';
     }
 
-    this.pendingDifficulty = this.puzzle ? this.puzzle.difficulty : (this.settings.lastDifficulty || 'medium');
+    this.pendingDifficulty = this.puzzle ? this.puzzle.difficulty : (this.settings.lastDifficulty || 'varied');
     this._syncDiffCards();
     this.dom.inputSeed.value = this.puzzle ? formatSeed(this.puzzle.seed) : formatSeed(generateRandomSeed());
 
@@ -396,7 +397,7 @@ class HexcellsApp {
   /**
    * Generates & mounts a deterministic verified zero-guess Hexcells Infinite puzzle.
    */
-  startNewPuzzle(seed, difficultyKey = 'medium', isDaily = false) {
+  startNewPuzzle(seed, difficultyKey = 'varied', isDaily = false) {
     const cleanSeed = normalizeSeed(seed);
     const puzzle = generatePuzzle(cleanSeed, difficultyKey);
 
@@ -472,8 +473,8 @@ class HexcellsApp {
   }
 
   _renderHud() {
-    const preset = DIFFICULTY_PRESETS[this.puzzle.difficulty] || DIFFICULTY_PRESETS.medium;
-    this.dom.hudDiffBadge.textContent = this.isDaily ? 'Daily' : preset.name;
+    const tierPreset = DIFFICULTY_PRESETS[this.puzzle.sizeTier || this.puzzle.difficulty] || DIFFICULTY_PRESETS.medium;
+    this.dom.hudDiffBadge.textContent = this.isDaily ? 'Daily' : tierPreset.name;
     this.dom.hudSeedNum.textContent = formatSeed(this.puzzle.seed);
 
     this.dom.hudMistakes.textContent = String(this.mistakes);
@@ -791,7 +792,8 @@ class HexcellsApp {
       this.stats.currentStreak = 0;
     }
 
-    const diffStats = this.stats.byDifficulty[this.puzzle.difficulty];
+    const tierKey = this.puzzle.sizeTier || this.puzzle.difficulty;
+    const diffStats = this.stats.byDifficulty[tierKey];
     if (diffStats) {
       diffStats.solved++;
       if (isPerfect) diffStats.perfect++;
@@ -812,10 +814,10 @@ class HexcellsApp {
     this._persistActiveGame();
 
     // Populate victory card and show after celebratory ripple finishes
-    const preset = DIFFICULTY_PRESETS[this.puzzle.difficulty] || DIFFICULTY_PRESETS.medium;
+    const preset = DIFFICULTY_PRESETS[tierKey] || DIFFICULTY_PRESETS.medium;
     this.dom.victoryBadge.textContent = isPerfect ? 'Perfect Clear' : 'Solved';
     this.dom.victoryBadge.classList.toggle('has-mistakes', !isPerfect);
-    this.dom.victorySeedMeta.textContent = `${this.isDaily ? 'Daily' : preset.name} · #${formatSeed(this.puzzle.seed)}`;
+    this.dom.victorySeedMeta.textContent = `${this.isDaily ? 'Daily' : preset.name} (${this.puzzle.cells.length} hexes) · #${formatSeed(this.puzzle.seed)}`;
     this.dom.victoryTime.textContent = this._formatDuration(this.elapsedMs);
     this.dom.victoryMistakes.textContent = String(this.mistakes);
     this.dom.victoryStreak.textContent = String(this.stats.currentStreak);

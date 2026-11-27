@@ -10,8 +10,8 @@ A standalone, phone-optimized web version of **Hexcells Infinite** built with pu
   - **Column & diagonal line clues**: vertical `↓`, down-right `↘`, and down-left `↙` headers with plain `n`, `{n}`, and `-n-` (**ignoring gaps**, exact Hexcells Infinite rule) and toggleable guideline rays.
   - **Global Remaining counter**: active logical clue in the endgame; resolve every orange hex to complete the board.
 - **100% Zero-Guess Seeded Generator**
-  - Deterministic 8-digit seeds (`?seed=48291037&size=medium`) and **Daily Infinite** date seeds (`YYYYMMDD`).
-  - Portrait-proportioned symmetric board shapes tailored to smartphone screens (`Compact`, `Classic`, `Infinite`, `Master`).
+  - Deterministic 8-digit seeds (`?seed=48291037&size=large`) and **Daily Infinite** date seeds (`YYYYMMDD`).
+  - 12 varied board topologies (grand hexagons, tall spires, broad clusters, courtyards, multi-island archipelagos, starbursts, perforated lattices, diagonal bands, and organic shapes) across **Compact** (22–36), **Classic** (40–66), **Large** (70–106), **Huge** (110–152), and **Random Mix** modes.
   - Verified end-to-end by a 3-tier pure-logic solver (single-clue exact, pairwise subset/overlap, and connected-component / refutation logic).
 - **Phone-First Touch Controls**
   - Large thumb-zone **Blue / Black** mode switcher.

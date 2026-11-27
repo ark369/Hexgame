@@ -3,7 +3,7 @@
  *
  * Guarantees zero-guessing solvability using strictly visible clues:
  * - Tier 1: Single-constraint exact deductions (plain counts, 6-ring {n}/-n-, gap-ignored line {n}/-n-, global remaining)
- * - Tier 2: Pairwise overlap / subset deductions & {n}/-n- coupled pair filtering
+ * - Tier 2: Pairwise overlap / subset deductions & {n}/-n- coupled pair filtering (accelerated via cell->constraint index)
  * - Tier 3: Connected-component exact constraint search & 1-step refutation / bifurcation consensus
  *
  * Never peeks at hidden cells' clues until they have been logically deduced and revealed.
@@ -24,27 +24,26 @@ import {
 
 /**
  * Builds the list of currently active (visible) constraints from `puzzle` and `state`.
- * Note: Only revealed black cells (with clues) and revealed blue flowers are included,
- * plus all line headers and the global REMAINING counter.
  */
 export function buildActiveConstraints(puzzle, state) {
   const constraints = [];
   const { cells, lines, totalBlue } = puzzle;
 
-  // 1. Revealed black cell adjacency clues
+  // 1. Revealed black cell adjacency clues & revealed blue flower clues
   for (let i = 0; i < cells.length; i++) {
     const cell = cells[i];
     if (state[i] === CELL_BLACK && cell.clue) {
-      const unk = [];
+      let hasUnk = false;
       let knownBlue = 0;
       for (let s = 0; s < 6; s++) {
         const nb = cell.ringSlots[s];
         if (nb >= 0) {
-          if (state[nb] === CELL_BLUE) knownBlue++;
-          else if (state[nb] === CELL_UNKNOWN) unk.push(nb);
+          const st = state[nb];
+          if (st === CELL_BLUE) knownBlue++;
+          else if (st === CELL_UNKNOWN) hasUnk = true;
         }
       }
-      if (unk.length > 0 || knownBlue !== cell.clue.count) {
+      if (hasUnk || knownBlue !== cell.clue.count) {
         constraints.push({
           id: `black:${i}`,
           kind: 'ring',
@@ -57,7 +56,6 @@ export function buildActiveConstraints(puzzle, state) {
         });
       }
     } else if (state[i] === CELL_BLUE && cell.flowerClue !== null && cell.flowerClue !== undefined) {
-      // 2. Revealed blue flower clues (radius-2)
       let hasUnk = false;
       let knownBlue = 0;
       for (let k = 0; k < cell.flowerCells.length; k++) {
@@ -79,7 +77,7 @@ export function buildActiveConstraints(puzzle, state) {
     }
   }
 
-  // 3. Column & diagonal line clues (always visible)
+  // 2. Column & diagonal line clues (always visible)
   for (let li = 0; li < lines.length; li++) {
     const line = lines[li];
     let hasUnk = false;
@@ -102,14 +100,15 @@ export function buildActiveConstraints(puzzle, state) {
     }
   }
 
-  // 4. Global REMAINING blue cell counter
-  const allIndices = [];
-  for (let i = 0; i < cells.length; i++) allIndices.push(i);
+  // 3. Global REMAINING blue cell counter (only allocate once if cached on puzzle)
+  if (!puzzle._allIndices || puzzle._allIndices.length !== cells.length) {
+    puzzle._allIndices = Array.from({ length: cells.length }, (_, idx) => idx);
+  }
   constraints.push({
     id: 'global',
     kind: 'global',
     sourceIndex: -1,
-    cells: allIndices,
+    cells: puzzle._allIndices,
     count: totalBlue,
     mode: CLUE_PLAIN,
     label: 'Remaining Counter',
@@ -205,7 +204,6 @@ export function isConstraintSatisfiable(constraint, state) {
     return getValidRingMasks(constraint, state).length > 0;
   }
 
-  // Line {n} or -n-
   if (mode === CLUE_CONSECUTIVE) {
     return getValidLineContigStarts(cells, count, state).length > 0;
   }
@@ -227,7 +225,6 @@ export function isConstraintSatisfiable(constraint, state) {
 
 /**
  * Tier 1: Single-constraint exact deductions.
- * Returns { contradiction: boolean, moves: Array<{ index, value, reason }> }
  */
 function runTier1(constraints, state) {
   const moveMap = new Map();
@@ -393,12 +390,16 @@ function subsetBoundsForStructuredConstraint(c, subsetSet, state) {
 
 /**
  * Tier 2: Pairwise overlap / subset deductions + coupled structured-pair filtering.
+ * Uses a cell -> local-constraint inverted index so only genuinely overlapping pairs are checked.
  */
 function runTier2(constraints, state) {
   const moveMap = new Map();
+  const nCells = state.length;
 
-  // Precompute unknown arrays and remaining blue counts for each constraint
-  const info = [];
+  const localInfo = [];
+  let globalInfo = null;
+  const cellToLocal = Array.from({ length: nCells }, () => []);
+
   for (let i = 0; i < constraints.length; i++) {
     const c = constraints[i];
     const unk = [];
@@ -414,34 +415,51 @@ function runTier2(constraints, state) {
       return { contradiction: true, moves: [] };
     }
     if (unk.length === 0) continue;
-    info.push({ c, unk, unkSet: new Set(unk), rem });
+
+    const entry = { c, unk, unkSet: new Set(unk), rem };
+    if (c.kind === 'global') {
+      globalInfo = entry;
+    } else {
+      const id = localInfo.length;
+      localInfo.push(entry);
+      for (let k = 0; k < unk.length; k++) {
+        cellToLocal[unk[k]].push(id);
+      }
+    }
   }
 
-  for (let i = 0; i < info.length; i++) {
-    const A = info[i];
-    for (let j = i + 1; j < info.length; j++) {
-      const B = info[j];
-
-      // Compute intersection I, Aonly, Bonly
-      const inter = [];
-      const aOnly = [];
-      for (let k = 0; k < A.unk.length; k++) {
-        const idx = A.unk[k];
-        if (B.unkSet.has(idx)) inter.push(idx);
-        else aOnly.push(idx);
+  const record = (arr, val, cA, cB) => {
+    for (let k = 0; k < arr.length; k++) {
+      const idx = arr[k];
+      const prev = moveMap.get(idx);
+      if (prev && prev.value !== val) return false;
+      if (!prev) {
+        moveMap.set(idx, { index: idx, value: val, sources: [cA, cB], tier: 2 });
       }
-      if (inter.length === 0) continue;
+    }
+    return true;
+  };
 
-      const bOnly = [];
-      for (let k = 0; k < B.unk.length; k++) {
-        const idx = B.unk[k];
-        if (!A.unkSet.has(idx)) bOnly.push(idx);
-      }
+  const evaluatePair = (A, B) => {
+    const inter = [];
+    const aOnly = [];
+    for (let k = 0; k < A.unk.length; k++) {
+      const idx = A.unk[k];
+      if (B.unkSet.has(idx)) inter.push(idx);
+      else aOnly.push(idx);
+    }
+    if (inter.length === 0) return true;
 
-      let minI = Math.max(0, A.rem - aOnly.length, B.rem - bOnly.length);
-      let maxI = Math.min(inter.length, A.rem, B.rem);
+    const bOnly = [];
+    for (let k = 0; k < B.unk.length; k++) {
+      const idx = B.unk[k];
+      if (!A.unkSet.has(idx)) bOnly.push(idx);
+    }
 
-      // Tighten with structured {n}/-n- bounds if available
+    let minI = Math.max(0, A.rem - aOnly.length, B.rem - bOnly.length);
+    let maxI = Math.min(inter.length, A.rem, B.rem);
+
+    if (A.c.mode !== CLUE_PLAIN || B.c.mode !== CLUE_PLAIN) {
       const interSet = new Set(inter);
       if (A.c.mode !== CLUE_PLAIN) {
         const bnd = subsetBoundsForStructuredConstraint(A.c, interSet, state);
@@ -457,51 +475,36 @@ function runTier2(constraints, state) {
           if (bnd.maxB < maxI) maxI = bnd.maxB;
         }
       }
+    }
 
-      if (minI > maxI) {
-        return { contradiction: true, moves: [] };
+    if (minI > maxI) return false;
+
+    if (aOnly.length > 0) {
+      if (A.rem - maxI === aOnly.length) {
+        if (!record(aOnly, CELL_BLUE, A.c, B.c)) return false;
       }
-
-      const record = (arr, val) => {
-        for (let k = 0; k < arr.length; k++) {
-          const idx = arr[k];
-          const prev = moveMap.get(idx);
-          if (prev && prev.value !== val) return false;
-          if (!prev) {
-            moveMap.set(idx, { index: idx, value: val, sources: [A.c, B.c], tier: 2 });
-          }
-        }
-        return true;
-      };
-
-      // Deductions on Aonly
-      if (aOnly.length > 0) {
-        if (A.rem - maxI === aOnly.length) {
-          if (!record(aOnly, CELL_BLUE)) return { contradiction: true, moves: [] };
-        }
-        if (A.rem - minI === 0) {
-          if (!record(aOnly, CELL_BLACK)) return { contradiction: true, moves: [] };
-        }
+      if (A.rem - minI === 0) {
+        if (!record(aOnly, CELL_BLACK, A.c, B.c)) return false;
       }
+    }
 
-      // Deductions on Bonly
-      if (bOnly.length > 0) {
-        if (B.rem - maxI === bOnly.length) {
-          if (!record(bOnly, CELL_BLUE)) return { contradiction: true, moves: [] };
-        }
-        if (B.rem - minI === 0) {
-          if (!record(bOnly, CELL_BLACK)) return { contradiction: true, moves: [] };
-        }
+    if (bOnly.length > 0) {
+      if (B.rem - maxI === bOnly.length) {
+        if (!record(bOnly, CELL_BLUE, A.c, B.c)) return false;
       }
-
-      // Deductions on intersection itself
-      if (minI === inter.length) {
-        if (!record(inter, CELL_BLUE)) return { contradiction: true, moves: [] };
-      } else if (maxI === 0) {
-        if (!record(inter, CELL_BLACK)) return { contradiction: true, moves: [] };
+      if (B.rem - minI === 0) {
+        if (!record(bOnly, CELL_BLACK, A.c, B.c)) return false;
       }
+    }
 
-      // Exact filtering for structured constraint paired with another constraint
+    if (minI === inter.length) {
+      if (!record(inter, CELL_BLUE, A.c, B.c)) return false;
+    } else if (maxI === 0) {
+      if (!record(inter, CELL_BLACK, A.c, B.c)) return false;
+    }
+
+    // Exact filtering for structured {n}/-n- constraint paired with another local constraint
+    if (A.c.kind !== 'global' && B.c.kind !== 'global') {
       const filterStructured = (S, Other) => {
         if (S.c.kind === 'ring' && S.c.mode !== CLUE_PLAIN) {
           const masks = getValidRingMasks(S.c, state);
@@ -510,7 +513,6 @@ function runTier2(constraints, state) {
           let validCount = 0;
           for (let k = 0; k < masks.length; k++) {
             const m = masks[k];
-            // Temporarily apply ring assignment to unknowns of S
             for (let s = 0; s < 6; s++) {
               const idx = S.c.ringSlots[s];
               if (idx >= 0 && S.unkSet.has(idx)) {
@@ -518,7 +520,6 @@ function runTier2(constraints, state) {
               }
             }
             const ok = isConstraintSatisfiable(Other.c, state);
-            // Restore
             for (let u = 0; u < S.unk.length; u++) state[S.unk[u]] = CELL_UNKNOWN;
             if (ok) {
               validCount++;
@@ -531,9 +532,9 @@ function runTier2(constraints, state) {
             const idx = S.c.ringSlots[s];
             if (idx >= 0 && S.unkSet.has(idx)) {
               if ((andM >> s) & 1) {
-                if (!record([idx], CELL_BLUE)) return false;
+                if (!record([idx], CELL_BLUE, S.c, Other.c)) return false;
               } else if (!((orM >> s) & 1)) {
-                if (!record([idx], CELL_BLACK)) return false;
+                if (!record([idx], CELL_BLACK, S.c, Other.c)) return false;
               }
             }
           }
@@ -565,17 +566,68 @@ function runTier2(constraints, state) {
               if (canB && canK) break;
             }
             if (canB && !canK) {
-              if (!record([idx], CELL_BLUE)) return false;
+              if (!record([idx], CELL_BLUE, S.c, Other.c)) return false;
             } else if (!canB && canK) {
-              if (!record([idx], CELL_BLACK)) return false;
+              if (!record([idx], CELL_BLACK, S.c, Other.c)) return false;
             }
           }
         }
         return true;
       };
 
-      if (!filterStructured(A, B)) return { contradiction: true, moves: [] };
-      if (!filterStructured(B, A)) return { contradiction: true, moves: [] };
+      if (!filterStructured(A, B)) return false;
+      if (!filterStructured(B, A)) return false;
+    }
+
+    return true;
+  };
+
+  // 1. Check only pairs of local constraints that actually share >= 1 unknown cell
+  const numLocal = localInfo.length;
+  const seenPair = new Uint32Array(numLocal);
+  let stamp = 0;
+
+  for (let i = 0; i < numLocal; i++) {
+    const A = localInfo[i];
+    stamp++;
+    for (let k = 0; k < A.unk.length; k++) {
+      const sharing = cellToLocal[A.unk[k]];
+      for (let m = 0; m < sharing.length; m++) {
+        const j = sharing[m];
+        if (j <= i || seenPair[j] === stamp) continue;
+        seenPair[j] = stamp;
+        if (!evaluatePair(A, localInfo[j])) {
+          return { contradiction: true, moves: [] };
+        }
+      }
+    }
+  }
+
+  // 2. Check Global REMAINING paired against local constraints (O(L), fast & exact!)
+  if (globalInfo) {
+    const G = globalInfo;
+    for (let i = 0; i < numLocal; i++) {
+      const A = localInfo[i];
+      // Since A.unk is a subset of G.unk:
+      //   outsideCount = G.unk.length - A.unk.length
+      //   outsideBlues = G.rem - A.rem
+      const outsideCount = G.unk.length - A.unk.length;
+      if (outsideCount <= 0) continue;
+      const outsideRem = G.rem - A.rem;
+      if (outsideRem < 0 || outsideRem > outsideCount) {
+        return { contradiction: true, moves: [] };
+      }
+      if (outsideRem === 0 || outsideRem === outsideCount) {
+        const val = outsideRem === 0 ? CELL_BLACK : CELL_BLUE;
+        const outside = [];
+        for (let k = 0; k < G.unk.length; k++) {
+          const idx = G.unk[k];
+          if (!A.unkSet.has(idx)) outside.push(idx);
+        }
+        if (!record(outside, val, A.c, G.c)) {
+          return { contradiction: true, moves: [] };
+        }
+      }
     }
   }
 
@@ -583,8 +635,7 @@ function runTier2(constraints, state) {
 }
 
 /**
- * Propagates Tier 1 + Tier 2 to fixpoint on a cloned state using a FIXED set of already-visible constraints.
- * Used for 1-step hypothetical contradiction / bifurcation proofs.
+ * Propagates Tier 1 + Tier 2 to fixpoint on a cloned state using ALREADY-VISIBLE constraints.
  */
 function propagateFixedConstraints(constraints, state) {
   while (true) {
@@ -606,7 +657,6 @@ function propagateFixedConstraints(constraints, state) {
     }
     break;
   }
-  // Final satisfiability check on all constraints
   for (let i = 0; i < constraints.length; i++) {
     if (!isConstraintSatisfiable(constraints[i], state)) return false;
   }
@@ -615,9 +665,8 @@ function propagateFixedConstraints(constraints, state) {
 
 /**
  * Tier 3A: Connected-component exact backtracking search (bounded) with global remaining bounds.
- * 100% sound: only forces variables that take the same value in ALL valid solutions of the component.
  */
-function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, maxNodes = 4000) {
+function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, maxNodes = 3500) {
   const localConstraints = constraints.filter((c) => c.kind !== 'global');
   let totalUnk = 0;
   let totalKnownBlue = 0;
@@ -627,7 +676,6 @@ function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, max
   }
   const remGlobal = totalBlue - totalKnownBlue;
 
-  // Build adjacency between unknown cells appearing in local constraints
   const varToCons = new Map();
   const activeLocal = [];
   for (let ci = 0; ci < localConstraints.length; ci++) {
@@ -647,7 +695,6 @@ function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, max
     }
   }
 
-  // If total unknowns on whole board is small, also allow solving all unknowns together with global constraint!
   const visitedCons = new Uint8Array(activeLocal.length);
   const moves = [];
 
@@ -655,7 +702,6 @@ function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, max
     const kVars = compVars.length;
     if (kVars === 0 || kVars > maxCompVars) return;
 
-    // Order variables by highest constraint degree first (MRV heuristic)
     const varConsList = compVars.map((v) =>
       compCons.filter((c) => c.cells.includes(v))
     );
@@ -703,7 +749,6 @@ function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, max
       const v = order[depth];
       const checkCons = orderedCons[depth];
 
-      // Try BLACK then BLUE
       work[v] = CELL_BLACK;
       let ok = true;
       for (let i = 0; i < checkCons.length; i++) {
@@ -740,7 +785,6 @@ function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, max
     }
   };
 
-  // Connected components of local constraints
   for (let start = 0; start < activeLocal.length; start++) {
     if (visitedCons[start]) continue;
     const queue = [start];
@@ -774,7 +818,6 @@ function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, max
     }
   }
 
-  // Endgame: if entire board has <= 16 unknowns remaining, solve globally with REMAINING count!
   if (totalUnk > 0 && totalUnk <= maxCompVars) {
     const allUnk = [];
     for (let i = 0; i < state.length; i++) {
@@ -789,11 +832,8 @@ function runTier3Components(constraints, state, totalBlue, maxCompVars = 16, max
 
 /**
  * Tier 3B: 1-Step Refutation & Bifurcation Consensus.
- * Tests assuming each frontier unknown cell is BLUE vs BLACK and propagates Tier 1+2
- * over ALREADY-VISIBLE constraints.
  */
-function runTier3Refutation(constraints, state) {
-  // Collect frontier unknown cells ordered by how many local constraints touch them
+function runTier3Refutation(constraints, state, maxCandidates = 20) {
   const deg = new Map();
   for (let ci = 0; ci < constraints.length; ci++) {
     const c = constraints[ci];
@@ -808,7 +848,7 @@ function runTier3Refutation(constraints, state) {
 
   const candidates = Array.from(deg.entries())
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 24)
+    .slice(0, maxCandidates)
     .map((e) => e[0]);
 
   for (let i = 0; i < candidates.length; i++) {
@@ -828,17 +868,28 @@ function runTier3Refutation(constraints, state) {
     if (!okBlue && okBlack) {
       return {
         contradiction: false,
-        moves: [{ index: u, value: CELL_BLACK, sources: constraints.filter((c) => c.kind !== 'global' && c.cells.includes(u)).slice(0, 3), tier: 3, proof: 'contradiction' }],
+        moves: [{
+          index: u,
+          value: CELL_BLACK,
+          sources: constraints.filter((c) => c.kind !== 'global' && c.cells.includes(u)).slice(0, 3),
+          tier: 3,
+          proof: 'contradiction',
+        }],
       };
     }
     if (okBlue && !okBlack) {
       return {
         contradiction: false,
-        moves: [{ index: u, value: CELL_BLUE, sources: constraints.filter((c) => c.kind !== 'global' && c.cells.includes(u)).slice(0, 3), tier: 3, proof: 'contradiction' }],
+        moves: [{
+          index: u,
+          value: CELL_BLUE,
+          sources: constraints.filter((c) => c.kind !== 'global' && c.cells.includes(u)).slice(0, 3),
+          tier: 3,
+          proof: 'contradiction',
+        }],
       };
     }
 
-    // Both consistent: check bifurcation consensus (cells forced identically in both branches!)
     const consensus = [];
     for (let w = 0; w < state.length; w++) {
       if (state[w] === CELL_UNKNOWN && sBlue[w] !== CELL_UNKNOWN && sBlue[w] === sBlack[w]) {
@@ -861,9 +912,8 @@ function runTier3Refutation(constraints, state) {
 
 /**
  * Finds the next logically deducible move(s) from the player's CURRENT board state.
- * Used both by the full solver and by the in-game Hint feature!
  */
-export function findNextLogicalStep(puzzle, state, maxTier = 3) {
+export function findNextLogicalStep(puzzle, state, maxTier = 3, options = {}) {
   const constraints = buildActiveConstraints(puzzle, state);
 
   const t1 = runTier1(constraints, state);
@@ -878,28 +928,19 @@ export function findNextLogicalStep(puzzle, state, maxTier = 3) {
 
   if (maxTier < 3) return { contradiction: false, tier: 0, moves: [] };
 
-  // Tier 3B (fast refutation) first, then Tier 3A (exact component search)
-  const t3r = runTier3Refutation(constraints, state);
+  // Try cheap small-component exact search first, then refutation
+  const t3c = runTier3Components(constraints, state, puzzle.totalBlue, 14, options.maxCompNodes ?? 2500);
+  if (t3c.length > 0) return { contradiction: false, tier: 3, moves: t3c };
+
+  const t3r = runTier3Refutation(constraints, state, options.maxRefuteCandidates ?? 20);
   if (t3r.contradiction) return { contradiction: true, tier: 3, moves: [] };
   if (t3r.moves.length > 0) return { contradiction: false, tier: 3, moves: t3r.moves };
-
-  const t3c = runTier3Components(constraints, state, puzzle.totalBlue);
-  if (t3c.length > 0) return { contradiction: false, tier: 3, moves: t3c };
 
   return { contradiction: false, tier: 0, moves: [] };
 }
 
 /**
  * Simulates a complete human pure-logic solve of `puzzle` from its initial revealed cells.
- *
- * Returns:
- *   solved: boolean (true iff 100% of cells were logically deduced with zero guesses!)
- *   state: final Int8Array cell states
- *   remainingUnknown: number of stuck cells
- *   maxTier: highest deduction tier required (1, 2, or 3)
- *   tierCounts: { 1: n1, 2: n2, 3: n3 }
- *   usedGlobalRemaining: boolean
- *   stuckFrontier: array of unknown cell indices adjacent to revealed cells when stuck
  */
 export function solvePuzzle(puzzle, options = {}) {
   const maxTier = options.maxTier ?? 3;
@@ -918,7 +959,7 @@ export function solvePuzzle(puzzle, options = {}) {
   let usedGlobalRemaining = false;
 
   while (unknowns > 0) {
-    const step = findNextLogicalStep(puzzle, state, maxTier);
+    const step = findNextLogicalStep(puzzle, state, maxTier, options);
     if (step.contradiction) {
       return {
         solved: false,
@@ -939,7 +980,6 @@ export function solvePuzzle(puzzle, options = {}) {
     for (let i = 0; i < step.moves.length; i++) {
       const m = step.moves[i];
       if (state[m.index] === CELL_UNKNOWN) {
-        // Soundness check against true solution
         if (m.value !== puzzle.solution[m.index]) {
           throw new Error(
             `Solver soundness bug! Deduced cell ${m.index}=${m.value} (tier ${step.tier}) but solution=${puzzle.solution[m.index]}`
@@ -956,7 +996,6 @@ export function solvePuzzle(puzzle, options = {}) {
     if (applied === 0) break;
   }
 
-  // Collect stuck frontier cells (useful for generator when adding an unlocking clue/reveal)
   const stuckFrontier = [];
   if (unknowns > 0) {
     for (let i = 0; i < n; i++) {

@@ -1028,6 +1028,26 @@ button {
   background: rgba(5, 164, 235, 0.09);
 }
 
+.diff-card-wide {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.diff-card-wide-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.diff-card-wide .diff-cells {
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-top: 0;
+}
+
 .diff-name {
   font-size: 15px;
   font-weight: 700;

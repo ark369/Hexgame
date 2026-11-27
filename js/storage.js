@@ -11,11 +11,10 @@ const KEYS = {
 export const DEFAULT_SETTINGS = {
   theme: 'light',          // 'light' (Classic Hexcells) | 'dark' (Midnight)
   sound: true,
-  haptics: true,
   longPressAlt: true,      // Long-press on orange cell performs opposite action
   autoDimResolved: false,  // Off by default (classic manual dim); when On, dims clues with 0 unknowns left
   countdownMode: false,    // Off by default (classic static totals); when On, counts down remaining blues per clue
-  lastDifficulty: 'medium',
+  lastDifficulty: 'varied',
 };
 
 export const DEFAULT_STATS = {

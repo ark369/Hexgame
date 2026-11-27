@@ -294,7 +294,7 @@ export class BoardRenderer {
 
   setCamera(tx, ty, scale) {
     const minScale = this.baseCamera.scale * 0.88;
-    const maxScale = Math.max(this.baseCamera.scale * 3.0, 2.2);
+    const maxScale = Math.max(this.baseCamera.scale * 4.2, 2.4);
     this.camera.scale = Math.max(minScale, Math.min(maxScale, scale));
     this.camera.tx = tx;
     this.camera.ty = ty;
@@ -363,9 +363,9 @@ export class BoardRenderer {
     if (!this.puzzle) return null;
     const { x: wx, y: wy } = this.clientToWorld(clientX, clientY);
 
-    // 1. Check line headers first (generous circular hit radius = 29 world units)
+    // 1. Check line headers first (hit radius = 25 world units, cleanly outside edge hexes)
     let bestLine = -1;
-    let bestLineDistSq = 29 * 29;
+    let bestLineDistSq = 25 * 25;
     for (let li = 0; li < this.headerPositions.length; li++) {
       const p = this.headerPositions[li];
       const dx = wx - p.x;
