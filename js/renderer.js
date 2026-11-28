@@ -522,21 +522,39 @@ export class BoardRenderer {
       if (ch !== this.pressRingEl) this.layerOverlays.removeChild(ch);
     }
 
-    // Render active flower radius-2 contours
+    // Render active flower radius-2 areas:
+    // 1) Translucent foreground shading (cutting out each flower's own center hex, which isn't counted)
+    //    so areas read clearly over tiles & naturally darken wherever multiple areas overlap.
+    // 2) Crisp perimeter contours above all veils so overlapping boundaries stay distinct.
+    const flowerPaths = [];
     for (const cellIdx of activeFlowers) {
       const cell = this.puzzle.cells[cellIdx];
       const pathD = computeFlowerOutlinePath(cell.q, cell.r, WORLD_SPACING, WORLD_HEX_R);
       if (!pathD) continue;
 
-      const backFill = createSvgEl('path', {
-        class: 'flower-guide-fill',
-        d: pathD,
-      });
-      this.layerGuidesBack.appendChild(backFill);
+      const center = this.cellPositions[cellIdx];
+      const holeVerts = hexVertices(center.x, center.y, WORLD_SPACING);
+      const holeD =
+        holeVerts
+          .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(2)},${p.y.toFixed(2)}`)
+          .join(' ') + ' Z';
 
+      flowerPaths.push({ pathD, veilD: `${pathD} ${holeD}` });
+    }
+
+    for (const fp of flowerPaths) {
+      const veilPath = createSvgEl('path', {
+        class: 'flower-guide-veil',
+        d: fp.veilD,
+        'fill-rule': 'evenodd',
+      });
+      this.layerOverlays.insertBefore(veilPath, this.pressRingEl);
+    }
+
+    for (const fp of flowerPaths) {
       const strokePath = createSvgEl('path', {
         class: 'flower-guide-stroke',
-        d: pathD,
+        d: fp.pathD,
       });
       this.layerOverlays.insertBefore(strokePath, this.pressRingEl);
     }
